@@ -322,7 +322,7 @@
    * والحروف اللاتينية الصغيرة اللي وسط كلام عربي. بترجّع النص وثقة متوسطة ونسبة اللي اتشال. */
   var OCR_WORD_MIN = 45;
   function filterOcr(lines) {
-    var out = [], kept = 0, dropped = 0, sum = 0, ar = 0, all = [];
+    var out = [], kept = 0, dropped = 0, sum = 0, ar = 0, sumAll = 0, nAll = 0;
     (lines || []).forEach(function (l) { (l.words || []).forEach(function (w) { if (/[\u0600-\u06FF]/.test(w.text || '')) ar++; }); });
     (lines || []).forEach(function (l) {
       var ws = [];
@@ -330,6 +330,7 @@
         var t = String(w.text || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
         if (!t) return;
         var conf = typeof w.confidence === 'number' ? w.confidence : 0;
+        sumAll += conf; nAll++;
         var hasAr = /[\u0600-\u06FF]/.test(t), hasDigit = /[0-9\u0660-\u0669]/.test(t);
         var tinyLatin = !hasAr && !hasDigit && /[A-Za-z]/.test(t) && t.replace(/[^A-Za-z]/g, '').length <= 2 && ar >= 3;
         if (conf < OCR_WORD_MIN || tinyLatin) { dropped++; return; }
@@ -337,7 +338,16 @@
       });
       if (ws.length) out.push(ws.join(' '));
     });
-    return { text: out.join('\n'), kept: kept, dropped: dropped, meanConf: kept ? sum / kept : 0, keptRatio: kept + dropped ? kept / (kept + dropped) : 0 };
+    return { text: out.join('\n'), kept: kept, dropped: dropped, meanConf: kept ? sum / kept : 0, meanAll: nAll ? sumAll / nAll : 0, keptRatio: kept + dropped ? kept / (kept + dropped) : 0 };
+  }
+
+  // الأرقام في الأدوية: لو أي كلمة فيها رقم ثقتها أقل من min، مننطقش التركيز ولا تاريخ الصلاحية
+  function numericConfidence(lines, min) {
+    var n = 0, low = 0;
+    (lines || []).forEach(function (l) { (l.words || []).forEach(function (w) {
+      if (/[0-9\u0660-\u0669]/.test(w.text || '')) { n++; if (!(typeof w.confidence === 'number' && w.confidence >= min)) low++; }
+    }); });
+    return { n: n, low: low, ok: low === 0 };
   }
 
   // تباين لابلاس (قياس الوضوح): gray = Uint8 رمادي، w×h. رقم أقل = صورة أضعف وضوحًا
@@ -353,7 +363,7 @@
   }
 
   var api = {
-    filterOcr: filterOcr, laplacianVar: laplacianVar,
+    filterOcr: filterOcr, numericConfidence: numericConfidence, laplacianVar: laplacianVar,
     toAsciiDigits: toAsciiDigits, numberWords: numberWords, moneyWords: moneyWords, pickDenomination: pickDenomination,
     objectPhrase: objectPhrase, describeScene: describeScene, parseExpiry: parseExpiry, expiryWords: expiryWords,
     looksLikeMedicine: looksLikeMedicine, strengths: strengths, barcodeWords: barcodeWords,

@@ -209,7 +209,7 @@
     return new Promise(function (resolve) {
       var done = false;
       var fin = function (c) { if (done) return; done = true; clearTimeout(t); resolve(c || grab(maxDim, enhance)); };
-      var t = setTimeout(function () { fin(null); }, 4000);
+      var t = setTimeout(function () { fin(null); }, 2500);
       try {
         new window.ImageCapture(track).takePhoto().then(function (blob) { return window.createImageBitmap(blob); }).then(function (bm) {
           if (Math.max(bm.width, bm.height) < Math.max(video.videoWidth, video.videoHeight)) return fin(null);
@@ -276,28 +276,50 @@
   }
 
   /* ---------- الأقسام ---------- */
-  // مرور OCR واحد: بنفلتر الكلمات الضعيفة ونحسب ثقة متوسطة
+  // مرور OCR واحد: بنفلتر الكلمات الضعيفة ونحسب الثقة (للكلمات اللي فضلت، وللكل من غير فلترة)
   function readPass(w, c) {
     return w.recognize(c).then(function (res) {
       var f = res.data.lines && res.data.lines.length ? E.filterOcr(res.data.lines) : null;
-      var text, conf, ratio;
-      if (f) { text = E.cleanOcr(f.text); conf = f.meanConf; ratio = f.keptRatio; }
-      else { text = E.cleanOcr(res.data.text); conf = res.data.confidence || 0; ratio = 1; }
+      var text, conf, ratio, all;
+      if (f) { text = E.cleanOcr(f.text); conf = f.meanConf; ratio = f.keptRatio; all = f.meanAll; }
+      else { text = E.cleanOcr(res.data.text); conf = res.data.confidence || 0; ratio = 1; all = conf; }
       var letters = (text.match(/[\u0600-\u06FFA-Za-z0-9]/g) || []).length;
-      lastOcr = { conf: Math.round(conf), ratio: Math.round(ratio * 100) / 100, letters: letters, words: f ? f.kept : null, dropped: f ? f.dropped : null };
-      return { text: text, conf: conf, ratio: ratio, letters: letters, score: letters * conf, good: letters >= 6 && conf >= 60 && ratio >= 0.5 };
+      lastOcr = { conf: Math.round(conf), meanAll: Math.round(all), ratio: Math.round(ratio * 100) / 100, letters: letters, words: f ? f.kept : null, dropped: f ? f.dropped : null };
+      return { res: res, text: text, conf: conf, ratio: ratio, letters: letters, score: letters * conf, sharp: sharpness(c),
+        good: letters >= 6 && conf >= 60 && ratio >= 0.5 };
     });
   }
-  function finishRead(r, dark, blurry) {
-    if (!r.text || r.letters < 3 || r.conf < 55 || r.ratio < 0.25) {
-      return deliver(dark
+  // مفيش قراءة نثق فيها: نسبة الكلمات اللي فضلت قليلة جدًا، أو الثقة ضعيفة ومعاها نسبة ضعيفة
+  function unclear(r) { return !r.text || r.letters < 3 || r.ratio < 0.25 || (r.conf < 45 && r.ratio < 0.5); }
+  // محاولة تانية بالفلتر بس لو الأولى مش كويسة ولسه فيها أمل. بترجّع الأحسن
+  function ocrBest(w, c, speakRetry) {
+    var lum = luminance(c);
+    return readPass(w, c).then(function (r1) {
+      var hopeless = r1.conf < 30 || r1.letters < 3 || r1.ratio < 0.1;
+      if (r1.good || hopeless) return { r: r1, lum: lum };
+      var c2 = grab(Math.min(ocrDim(), 2000), true);
+      if (!c2) return { r: r1, lum: lum };
+      return (speakRetry ? status('بقرا تاني، ثواني.', true) : Promise.resolve()).then(function () { return readPass(w, c2); })
+        .then(function (r2) { return { r: r2.score > r1.score ? r2 : r1, lum: lum }; });
+    });
+  }
+  // تحذيرات مشتركة قبل النص: الصورة، الثقة، النور
+  function warnings(r, lum) {
+    var out = [];
+    if (r.conf < 65 || r.ratio < 0.7) out.push('القراءة مش واضحة وممكن فيها غلط.');
+    if (r.sharp < BLUR_MIN) out.push('الصورة مش واضحة، ثبّت إيدك.');
+    if (lum < 60) out.push('النور ضعيف، ممكن القراءة تكون غلط.');
+    return out;
+  }
+  function finishRead(o) {
+    var r = o.r;
+    if (unclear(r)) {
+      return deliver(o.lum < 30
         ? 'المكان ضلمة. زوّد النور وجرّب تاني.'
         : 'القراءة مش واضحة ومقدرتش أقرا حاجة أثق فيها. قرّب الكاميرا من الكلام وثبّت إيدك وخلي النور كويس، وجرّب تاني.');
     }
-    var pre = '';
-    if (r.conf < 65 || r.ratio < 0.7) pre = 'القراءة مش واضحة وممكن فيها غلط. ';
-    else if (blurry) pre = 'الصورة مش واضحة، ممكن فيها غلط. ';
-    if (blurry && pre.indexOf('الصورة') < 0) pre += 'والصورة مش واضحة، ثبّت إيدك. ';
+    var pre = warnings(r, o.lum).join(' ');
+    pre = pre ? pre + ' ' : '';
     return deliver(pre + r.text, pre ? pre + '\n\n' + r.text : r.text);
   }
 
@@ -305,14 +327,7 @@
     return status('بجهّز القارئ، ثواني.', true).then(function () { return getWorker('text'); }).then(function (w) {
       return grabBest(ocrDim(), false).then(function (c) {
         if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
-        var dark = luminance(c) < 30, blurry = sharpness(c) < BLUR_MIN;
-        return status('بقرا النص', true).then(function () { return readPass(w, c); }).then(function (r1) {
-          if (r1.good) return finishRead(r1, dark, blurry);
-          // الفلتر (رمادي + تباين) بيتجرّب في المحاولة التانية بس، ونختار الأحسن
-          var c2 = grab(ocrDim(), true);
-          if (!c2) return finishRead(r1, dark, blurry);
-          return readPass(w, c2).then(function (r2) { return finishRead(r2.score > r1.score ? r2 : r1, dark, blurry); });
-        });
+        return status('بقرا النص', true).then(function () { return ocrBest(w, c, true); }).then(finishRead);
       });
     });
   }
@@ -371,30 +386,34 @@
     });
   }
   function doProductWith(w, c) {
-    {
-      if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
-      var dark = luminance(c) < 30;
-      var plain = grab(1400, false);
-      var codeP = Promise.resolve([]);
-      if ('BarcodeDetector' in window) {
-        try {
-          var det = new window.BarcodeDetector();
-          codeP = det.detect(plain).catch(function () { return []; });
-        } catch (e) { /* تجاهل */ }
+    if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
+    var plain = grab(1400, false);
+    var codeP = Promise.resolve([]);
+    if ('BarcodeDetector' in window) {
+      try {
+        var det = new window.BarcodeDetector();
+        codeP = det.detect(plain).catch(function () { return []; });
+      } catch (e) { /* تجاهل */ }
+    }
+    return status('بقرا العلبة', true).then(function () {
+      return Promise.all([ocrBest(w, c, true), codeP]);
+    }).then(function (out) {
+      var o = out[0], r = o.r, codes = out[1], res = r.res;
+      var hasCode = !!(codes && codes.length);
+      var bad = unclear(r);
+      if (bad && !hasCode) {
+        return deliver(o.lum < 30
+          ? 'المكان ضلمة. زوّد النور وجرّب تاني.'
+          : 'القراءة مش واضحة ومقدرتش أقرا حاجة من العلبة. قرّبها وخلي الكلام قدام الكاميرا في نور كويس، وثبّت إيدك، وجرّب تاني.');
       }
-      return status('بقرا العلبة', true).then(function () {
-        return Promise.all([w.recognize(c), codeP]).then(function (out) {
-          // لو مفيش نص ولا باركود: محاولة تانية بالفلتر
-          if (E.cleanOcr(out[0].data.text) || (out[1] && out[1].length)) return out;
-          var c2 = grab(2000, true);
-          return c2 ? w.recognize(c2).then(function (r2) { return [r2, out[1]]; }) : out;
-        });
-      }).then(function (out) {
-        var res = out[0], codes = out[1];
-        var text = E.cleanOcr(res.data.text);
-        var parts = [];
-        var med = E.looksLikeMedicine(text);
+      var text = bad ? '' : r.text;
+      var parts = [];
+      var med = E.looksLikeMedicine(text);
+      var warn = bad ? [] : warnings(r, o.lum);
+      if (bad) parts.push('القراءة مش واضحة، ومقدرتش أقرا الكلام اللي على العلبة.');
+      else if (warn.length) parts.push('القراءة ممكن فيها غلط، اتأكد من العلبة نفسها. ' + warn.join(' '));
 
+      if (!bad) {
         // الاسم: أكبر سطرين خط في الصورة
         var lines = (res.data.lines || []).filter(function (l) {
           return (l.text.match(/[\u0600-\u06FFA-Za-z]/g) || []).length >= 3 && l.confidence > 40;
@@ -404,24 +423,23 @@
 
         parts.push(med ? 'ده شكله دوا.' : 'ده منتج.');
         if (top.length) parts.push('الاسم المكتوب: ' + top.join('، ') + '.');
-        var st = E.strengths(text);
-        if (st.length) parts.push('التركيز: ' + st.join('، ') + '.');
 
-        var exp = E.parseExpiry(text);
-        if (exp) parts.push(E.expiryWords(exp).text);
-        else parts.push('مش لاقي تاريخ صلاحية واضح. لف العلبة وصوّر الجنب أو الضهر اللي عليه التاريخ.');
-
-        if (codes && codes.length) parts.push('الباركود رقمه ' + E.barcodeWords(codes[0].rawValue) + '.');
-        if (med) parts.push('مهم: اتأكد من الجرعة من الدكتور أو الصيدلي، ومتعتمدش عليا في الجرعة.');
-
-        if (!text && !(codes && codes.length)) {
-          return deliver(dark
-            ? 'المكان ضلمة. زوّد النور وجرّب تاني.'
-            : 'مقدرتش أقرا حاجة من العلبة. قرّبها وخلي الكلام قدام الكاميرا في نور كويس، وجرّب تاني.');
+        // التركيز وتاريخ الصلاحية: بس لو كل الأرقام اللي اتقرت ثقتها 60 فأكتر
+        var numOk = E.numericConfidence(res.data.lines, 60);
+        if (numOk.n && !numOk.ok) {
+          parts.push('مش قادر أتأكد من الرقم. اقرا التركيز وتاريخ الصلاحية من العلبة نفسها أو اسأل حد.');
+        } else {
+          var st = E.strengths(text);
+          if (st.length) parts.push('التركيز: ' + st.join('، ') + '.');
+          var exp = E.parseExpiry(text);
+          if (exp) parts.push(E.expiryWords(exp).text);
+          else parts.push('مش لاقي تاريخ صلاحية واضح. لف العلبة وصوّر الجنب أو الضهر اللي عليه التاريخ.');
         }
-        return deliver(parts.join(' '), parts.join('\n') + (text ? '\n\n— النص المقروء —\n' + text : ''));
-      });
-    }
+      }
+      if (hasCode) parts.push('الباركود رقمه ' + E.barcodeWords(codes[0].rawValue) + '.');
+      if (med) parts.push('مهم: اتأكد من الجرعة من الدكتور أو الصيدلي، ومتعتمدش عليا في الجرعة.');
+      return deliver(parts.join(' '), parts.join('\n') + (text ? '\n\n— النص المقروء —\n' + text : ''));
+    });
   }
 
   function doScene() {

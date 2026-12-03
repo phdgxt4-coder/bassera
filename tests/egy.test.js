@@ -50,4 +50,14 @@ t('فلترة الـ OCR والتخمين', () => {
   const many = E.describeScene(['person','chair','cup','bottle','laptop'].map((c,i)=>({cls:c,score:.9,bbox:[i*100,0,90,90]})), 640, 480, 120);
   assert.equal((many.split('ده تخمين')[0].match(/،/g)||[]).length, 2, many);
 });
+t('ثقة الأرقام ومتوسط كل الكلمات', () => {
+  const L = [{words:[{text:'Paracetamol',confidence:90},{text:'500',confidence:85},{text:'mg',confidence:80}]},{words:[{text:'EXP',confidence:80},{text:'05/2028',confidence:55}]}];
+  const nc = E.numericConfidence(L, 60);
+  assert.equal(nc.n, 2); assert.equal(nc.low, 1); assert.equal(nc.ok, false);
+  assert.equal(E.numericConfidence(L, 50).ok, true);
+  assert.equal(E.numericConfidence([{words:[{text:'Panadol',confidence:90}]}], 60).n, 0);
+  assert.equal(E.numericConfidence([{words:[{text:'٥٠٠',confidence:40}]}], 60).ok, false);
+  const f = E.filterOcr([{words:[{text:'مرحبا',confidence:90},{text:'كلمة',confidence:20}]}]);
+  assert.equal(f.meanConf, 90); assert.equal(f.meanAll, 55); assert.equal(f.keptRatio, 0.5);
+});
 console.log(n + ' groups passed');
