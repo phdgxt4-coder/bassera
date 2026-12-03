@@ -40,13 +40,15 @@
   function download() {
     running = true;
     refresh();
+    var clipFail = 0;
     var total = FILES.reduce(function (s, f) { return s + f[1]; }, 0), done = 0, said = 0;
     B.Busy.begin();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
     return FILES.reduce(function (p, f) {
       return p.then(function () {
-        return fetch(f[0]).catch(function (e) { if (CLIP_RE.test(f[0])) return { ok: true, arrayBuffer: function () { return Promise.resolve(); } }; throw e; }).then(function (r) {
-          if (!r.ok && !CLIP_RE.test(f[0])) throw new Error('bad ' + f[0]);
+        return fetch(f[0]).catch(function (e) { if (CLIP_RE.test(f[0])) { clipFail++; return { ok: true, arrayBuffer: function () { return Promise.resolve(); } }; } throw e; }).then(function (r) {
+          if (!r.ok && CLIP_RE.test(f[0])) clipFail++;
+          else if (!r.ok) throw new Error('bad ' + f[0]);
           return r.arrayBuffer();
         }).then(function () {
           done += f[1];
@@ -60,7 +62,7 @@
       running = false; B.Busy.end();
       return check();
     }).then(function (ok) {
-      Speech.say(ok ? 'خلص التحميل. دلوقتي بصيرة بتشتغل كلها من غير إنترنت.' : 'التحميل خلص بس في ملفات ناقصة. جرّب تاني وإنت متصل.', { interrupt: false });
+      Speech.say(ok ? 'خلص التحميل. دلوقتي بصيرة بتشتغل كلها من غير إنترنت.' + (clipFail ? ' بس ' + window.BaseeraEgy.numberWords(clipFail) + ' جملة من الصوت المسجّل مااتحمّلتش، وهتتنطق بصوت الموبايل.' : '') : 'التحميل خلص بس في ملفات ناقصة. جرّب تاني وإنت متصل.', { interrupt: false });
     }).catch(function () {
       running = false; B.Busy.end(); refresh();
       Speech.say('التحميل وقف. اتأكد إن النت شغال وجرّب تاني. اللي اتحمّل قبل كده متحفوظ.');

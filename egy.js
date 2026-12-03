@@ -140,13 +140,15 @@
   }
 
   // detections: [{cls, score, bbox:[x,y,w,h]}] في إحداثيات الصورة (W,H)
+  // الكشف عن الأشياء تخمين: تحت 0.6 مبنقولش، بين 0.6 و0.75 بنقول "ممكن"
+  var SCENE_MIN = 0.6, SCENE_SURE = 0.75;
   function describeScene(dets, W, H, lum) {
     var parts = [];
     if (lum !== null && lum !== undefined) {
       if (lum < 35) parts.push('المكان ضلمة أوي');
       else if (lum < 75) parts.push('النور ضعيف');
     }
-    var good = (dets || []).filter(function (d) { return d.score >= 0.5; });
+    var good = (dets || []).filter(function (d) { return d.score >= SCENE_MIN; });
     if (!good.length) {
       parts.push(lum !== null && lum < 35 ? 'مش شايف حاجة واضحة. جرّب في نور أحسن.' : 'مش شايف حاجة أقدر أحدد اسمها. حرّك الكاميرا شوية وجرّب تاني.');
       return parts.join('. ');
@@ -160,14 +162,21 @@
       if (a > g.area) { g.area = a; g.big = d; }
     });
     var list = Object.keys(groups).map(function (k) { return groups[k]; })
-      .sort(function (a, b) { return b.area - a.area; }).slice(0, 5);
+      .sort(function (a, b) { return b.area - a.area; }).slice(0, 3);
+    var allSure = true;
     var phrases = list.map(function (g) {
+      var best = 0; good.forEach(function (d) { if (d.cls === g.cls && d.score > best) best = d.score; });
+      g.unsure = best < SCENE_SURE; if (g.unsure) allSure = false;
       var cx = (g.big.bbox[0] + g.big.bbox[2] / 2) / W;
       var near = nearWord(g.area);
       var pos = g.n === 1 ? placeWord(cx) : (g.n === 2 ? 'منهم واحد ' + placeWord(cx) : '');
       return [objectPhrase(g.cls, g.n), pos, near].filter(Boolean).join(' ');
     });
-    parts.push('شايف ' + phrases.join('، و'));
+    var sure = [], maybe = [];
+    list.forEach(function (g, i) { (g.unsure ? maybe : sure).push(phrases[i]); });
+    if (sure.length) parts.push('شايف ' + sure.join('، و'));
+    if (maybe.length) parts.push((sure.length ? 'وممكن يكون فيه ' : 'ممكن يكون فيه ') + maybe.join('، و'));
+    parts.push('ده تخمين، مش ضمان');
     return parts.join('. ');
   }
 
@@ -308,7 +317,43 @@
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  /* ---------- فلترة كلمات الـ OCR حسب الثقة ----------
+   * lines: [{words:[{text, confidence}]}] زي ما Tesseract بيرجعها. بنشيل الكلمات الضعيفة
+   * والحروف اللاتينية الصغيرة اللي وسط كلام عربي. بترجّع النص وثقة متوسطة ونسبة اللي اتشال. */
+  var OCR_WORD_MIN = 45;
+  function filterOcr(lines) {
+    var out = [], kept = 0, dropped = 0, sum = 0, ar = 0, all = [];
+    (lines || []).forEach(function (l) { (l.words || []).forEach(function (w) { if (/[\u0600-\u06FF]/.test(w.text || '')) ar++; }); });
+    (lines || []).forEach(function (l) {
+      var ws = [];
+      (l.words || []).forEach(function (w) {
+        var t = String(w.text || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+        if (!t) return;
+        var conf = typeof w.confidence === 'number' ? w.confidence : 0;
+        var hasAr = /[\u0600-\u06FF]/.test(t), hasDigit = /[0-9\u0660-\u0669]/.test(t);
+        var tinyLatin = !hasAr && !hasDigit && /[A-Za-z]/.test(t) && t.replace(/[^A-Za-z]/g, '').length <= 2 && ar >= 3;
+        if (conf < OCR_WORD_MIN || tinyLatin) { dropped++; return; }
+        kept++; sum += conf; ws.push(t);
+      });
+      if (ws.length) out.push(ws.join(' '));
+    });
+    return { text: out.join('\n'), kept: kept, dropped: dropped, meanConf: kept ? sum / kept : 0, keptRatio: kept + dropped ? kept / (kept + dropped) : 0 };
+  }
+
+  // تباين لابلاس (قياس الوضوح): gray = Uint8 رمادي، w×h. رقم أقل = صورة أضعف وضوحًا
+  function laplacianVar(gray, w, h) {
+    var n = 0, s = 0, s2 = 0;
+    for (var y = 1; y < h - 1; y++) for (var x = 1; x < w - 1; x++) {
+      var i = y * w + x;
+      var v = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+      s += v; s2 += v * v; n++;
+    }
+    if (!n) return 0;
+    var m = s / n; return s2 / n - m * m;
+  }
+
   var api = {
+    filterOcr: filterOcr, laplacianVar: laplacianVar,
     toAsciiDigits: toAsciiDigits, numberWords: numberWords, moneyWords: moneyWords, pickDenomination: pickDenomination,
     objectPhrase: objectPhrase, describeScene: describeScene, parseExpiry: parseExpiry, expiryWords: expiryWords,
     looksLikeMedicine: looksLikeMedicine, strengths: strengths, barcodeWords: barcodeWords,

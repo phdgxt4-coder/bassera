@@ -132,10 +132,11 @@
     }
     starting = md.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }
     }).then(function (s) {
       stream = s;
       video.srcObject = s;
+      tuneTrack(s);
       if (!busyHeld) { Busy.begin(); busyHeld = true; }
       return video.play().catch(function () {}).then(function () { return true; });
     }).catch(function (e) {
@@ -148,6 +149,28 @@
       return false;
     }).then(function (ok) { starting = null; return ok; });
     return starting;
+  }
+
+  // تركيز مستمر وأقل زوم لو الجهاز بيدعمهم. أي فشل بيتجاهل، والكاميرا بتفضل شغالة
+  var camInfo = { tuned: [] }, lastOcr = null;
+  function tuneTrack(s) {
+    try {
+      var tr = s.getVideoTracks()[0];
+      var caps = (tr && tr.getCapabilities) ? tr.getCapabilities() : {};
+      camInfo = { tuned: [], caps: { focusMode: caps.focusMode || null, zoom: caps.zoom || null } };
+      if (caps.focusMode && caps.focusMode.indexOf && caps.focusMode.indexOf('continuous') >= 0) {
+        tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).then(function () { camInfo.tuned.push('focus'); }).catch(function () {});
+      }
+      if (caps.zoom && typeof caps.zoom.min === 'number') {
+        tr.applyConstraints({ advanced: [{ zoom: caps.zoom.min }] }).then(function () { camInfo.tuned.push('zoom'); }).catch(function () {});
+      }
+    } catch (e) { /* تجاهل */ }
+  }
+  // معلومات الكاميرا الفعلية (للفحص على موبايل حقيقي). مفيش شاشة ولا تسجيل بره الجهاز
+  function info() {
+    var tr = stream && stream.getVideoTracks()[0], st = {};
+    try { st = tr && tr.getSettings ? tr.getSettings() : {}; } catch (e) { /* تجاهل */ }
+    return { videoWidth: video.videoWidth, videoHeight: video.videoHeight, settings: st, tuned: camInfo.tuned, caps: camInfo.caps || null, imageCapture: !!window.ImageCapture, lastOcr: lastOcr };
   }
 
   function stopCamera() {
@@ -174,6 +197,41 @@
     if (enhance && 'filter' in ctx) ctx.filter = 'grayscale(1) contrast(1.35)';
     ctx.drawImage(video, 0, 0, c.width, c.height);
     return c;
+  }
+
+  // أقصى بُعد للـ OCR: مش أقل من حجم الفيديو الحقيقي، وبحد 3200 عشان الموبايل مايتعبش
+  function ocrDim() { return Math.min(3200, Math.max(1800, video.videoWidth || 0, video.videoHeight || 0)); }
+
+  // صورة ثابتة بدقة الكاميرا (ImageCapture) لو متاحة، وإلا لقطة من الفيديو. أي فشل أو تأخير > 4 ثواني = لقطة الفيديو
+  function grabBest(maxDim, enhance) {
+    var track = stream && stream.getVideoTracks()[0];
+    if (!track || !window.ImageCapture || !window.createImageBitmap || enhance) return Promise.resolve(grab(maxDim, enhance));
+    return new Promise(function (resolve) {
+      var done = false;
+      var fin = function (c) { if (done) return; done = true; clearTimeout(t); resolve(c || grab(maxDim, enhance)); };
+      var t = setTimeout(function () { fin(null); }, 4000);
+      try {
+        new window.ImageCapture(track).takePhoto().then(function (blob) { return window.createImageBitmap(blob); }).then(function (bm) {
+          if (Math.max(bm.width, bm.height) < Math.max(video.videoWidth, video.videoHeight)) return fin(null);
+          var k = Math.min(1, maxDim / Math.max(bm.width, bm.height));
+          var c = document.createElement('canvas');
+          c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
+          c.getContext('2d', { willReadFrequently: true }).drawImage(bm, 0, 0, c.width, c.height);
+          fin(c);
+        }).catch(function () { fin(null); });
+      } catch (e) { fin(null); }
+    });
+  }
+
+  // وضوح الصورة (تباين لابلاس على نسخة رمادي 512 عرض). تحذير بس، مبيمنعش القراءة
+  var BLUR_MIN = 25;
+  function sharpness(c) {
+    var w = Math.min(512, c.width), h = Math.max(1, Math.round(c.height * w / c.width));
+    var t = document.createElement('canvas'); t.width = w; t.height = h;
+    var x = t.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, w, h);
+    var d = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+    for (var i = 0; i < g.length; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    return E.laplacianVar(g, w, h);
   }
 
   function luminance(c) {
@@ -218,19 +276,43 @@
   }
 
   /* ---------- الأقسام ---------- */
+  // مرور OCR واحد: بنفلتر الكلمات الضعيفة ونحسب ثقة متوسطة
+  function readPass(w, c) {
+    return w.recognize(c).then(function (res) {
+      var f = res.data.lines && res.data.lines.length ? E.filterOcr(res.data.lines) : null;
+      var text, conf, ratio;
+      if (f) { text = E.cleanOcr(f.text); conf = f.meanConf; ratio = f.keptRatio; }
+      else { text = E.cleanOcr(res.data.text); conf = res.data.confidence || 0; ratio = 1; }
+      var letters = (text.match(/[\u0600-\u06FFA-Za-z0-9]/g) || []).length;
+      lastOcr = { conf: Math.round(conf), ratio: Math.round(ratio * 100) / 100, letters: letters, words: f ? f.kept : null, dropped: f ? f.dropped : null };
+      return { text: text, conf: conf, ratio: ratio, letters: letters, score: letters * conf, good: letters >= 6 && conf >= 60 && ratio >= 0.5 };
+    });
+  }
+  function finishRead(r, dark, blurry) {
+    if (!r.text || r.letters < 3 || r.conf < 55 || r.ratio < 0.25) {
+      return deliver(dark
+        ? 'المكان ضلمة. زوّد النور وجرّب تاني.'
+        : 'القراءة مش واضحة ومقدرتش أقرا حاجة أثق فيها. قرّب الكاميرا من الكلام وثبّت إيدك وخلي النور كويس، وجرّب تاني.');
+    }
+    var pre = '';
+    if (r.conf < 65 || r.ratio < 0.7) pre = 'القراءة مش واضحة وممكن فيها غلط. ';
+    else if (blurry) pre = 'الصورة مش واضحة، ممكن فيها غلط. ';
+    if (blurry && pre.indexOf('الصورة') < 0) pre += 'والصورة مش واضحة، ثبّت إيدك. ';
+    return deliver(pre + r.text, pre ? pre + '\n\n' + r.text : r.text);
+  }
+
   function doRead() {
     return status('بجهّز القارئ، ثواني.', true).then(function () { return getWorker('text'); }).then(function (w) {
-      var c = grab(1800, true);
-      if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
-      var dark = luminance(c) < 30;
-      return status('بقرا النص', true).then(function () { return w.recognize(c); }).then(function (res) {
-        var text = E.cleanOcr(res.data.text);
-        if (!text || (res.data.confidence < 25 && text.length < 12)) {
-          return deliver(dark
-            ? 'المكان ضلمة. زوّد النور وجرّب تاني.'
-            : 'مقدرتش أقرا حاجة. قرّب الكاميرا من الكلام وثبّت إيدك وخلي النور كويس، وجرّب تاني.');
-        }
-        return deliver(text);
+      return grabBest(ocrDim(), false).then(function (c) {
+        if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
+        var dark = luminance(c) < 30, blurry = sharpness(c) < BLUR_MIN;
+        return status('بقرا النص', true).then(function () { return readPass(w, c); }).then(function (r1) {
+          if (r1.good) return finishRead(r1, dark, blurry);
+          // الفلتر (رمادي + تباين) بيتجرّب في المحاولة التانية بس، ونختار الأحسن
+          var c2 = grab(ocrDim(), true);
+          if (!c2) return finishRead(r1, dark, blurry);
+          return readPass(w, c2).then(function (r2) { return finishRead(r2.score > r1.score ? r2 : r1, dark, blurry); });
+        });
       });
     });
   }
@@ -285,7 +367,11 @@
 
   function doProduct() {
     return status('بجهّز القارئ، ثواني.', true).then(function () { return getWorker('text'); }).then(function (w) {
-      var c = grab(2000, true);
+      return grabBest(Math.min(3200, Math.max(2000, ocrDim())), false).then(function (c) { return doProductWith(w, c); });
+    });
+  }
+  function doProductWith(w, c) {
+    {
       if (!c) return deliver('الكاميرا لسه بتجهز. استنى ثانية وجرّب تاني.');
       var dark = luminance(c) < 30;
       var plain = grab(1400, false);
@@ -297,7 +383,12 @@
         } catch (e) { /* تجاهل */ }
       }
       return status('بقرا العلبة', true).then(function () {
-        return Promise.all([w.recognize(c), codeP]);
+        return Promise.all([w.recognize(c), codeP]).then(function (out) {
+          // لو مفيش نص ولا باركود: محاولة تانية بالفلتر
+          if (E.cleanOcr(out[0].data.text) || (out[1] && out[1].length)) return out;
+          var c2 = grab(2000, true);
+          return c2 ? w.recognize(c2).then(function (r2) { return [r2, out[1]]; }) : out;
+        });
       }).then(function (out) {
         var res = out[0], codes = out[1];
         var text = E.cleanOcr(res.data.text);
@@ -330,7 +421,7 @@
         }
         return deliver(parts.join(' '), parts.join('\n') + (text ? '\n\n— النص المقروء —\n' + text : ''));
       });
-    });
+    }
   }
 
   function doScene() {
@@ -360,7 +451,7 @@
     Busy.begin();
     clearResult();
     Haptics.tick();
-    return RUN[mode]().catch(function (e) {
+    return sleep(500).then(function () { return RUN[mode](); }).catch(function (e) {
       var offline = !navigator.onLine;
       return deliver(offline
         ? 'حصلت مشكلة في تحميل أدوات القراءة، ومفيش إنترنت. افتح بصيرة مرة وإنت متصل بالإنترنت عشان تتحمل، وبعدها هتشتغل من غير نت.'
@@ -409,7 +500,7 @@
   B.Actions['cam-reset'] = function () { total = 0; lastCurrency = null; Speech.say('صفّرت الحساب.'); };
 
   // لو قارئ الشاشة شغال، زر "اسمع" بيبقى اسمه أوضح
-  B.vision = { configure: configure, capture: capture };
+  B.vision = { configure: configure, capture: capture, info: info, _test: { grabBest: grabBest, sharpness: sharpness, ocrDim: ocrDim } };
 
   // مفيش تحميل تلقائي للمكتبات: التحميل (32 ميجا) بالموافقة الصريحة بس، من الإعدادات > العمل من غير إنترنت.
 });

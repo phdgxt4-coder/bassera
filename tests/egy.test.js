@@ -33,4 +33,21 @@ t('وصف المشهد', () => {
   const s = E.describeScene([{cls:'person',score:.9,bbox:[10,10,200,300]}], 640, 480, 120);
   assert.ok(s.includes('شخص') && s.includes('شمالك'));
 });
+t('فلترة الـ OCR والتخمين', () => {
+  const L = [{words:[{text:'مرحبا',confidence:90},{text:'ab',confidence:80},{text:'عالم',confidence:30},{text:'كتاب',confidence:70}]},{words:[{text:'Panadol',confidence:88},{text:'٥٠٠',confidence:60}]}];
+  const f = E.filterOcr(L);
+  assert.equal(f.text, 'مرحبا كتاب\nPanadol ٥٠٠'); assert.equal(f.dropped, 2); assert.ok(f.meanConf > 60);
+  assert.equal(E.filterOcr([{words:[{text:'xx',confidence:90},{text:'yy',confidence:90}]}]).text, 'xx yy'); // مفيش عربي: مبنشيلش لاتيني
+  assert.equal(E.filterOcr([]).text, '');
+  const sharp = new Uint8Array(64*64), flat = new Uint8Array(64*64).fill(128);
+  for (let i = 0; i < sharp.length; i++) sharp[i] = ((i % 64) >> 2) % 2 ? 255 : 0;
+  assert.ok(E.laplacianVar(sharp, 64, 64) > 1000 && E.laplacianVar(flat, 64, 64) === 0);
+  const sc = E.describeScene([{cls:'person',score:.9,bbox:[10,10,200,300]},{cls:'chair',score:.65,bbox:[300,200,100,100]},{cls:'cup',score:.55,bbox:[0,0,20,20]}], 640, 480, 120);
+  assert.ok(sc.includes('شايف') && sc.includes('ممكن يكون فيه') && sc.includes('ده تخمين، مش ضمان'), sc);
+  assert.ok(!/كوب|فنجان/.test(sc), sc);
+  const none = E.describeScene([{cls:'cup',score:.55,bbox:[0,0,20,20]}], 640, 480, 120);
+  assert.ok(none.includes('مش شايف') && !none.includes('ده تخمين'));
+  const many = E.describeScene(['person','chair','cup','bottle','laptop'].map((c,i)=>({cls:c,score:.9,bbox:[i*100,0,90,90]})), 640, 480, 120);
+  assert.equal((many.split('ده تخمين')[0].match(/،/g)||[]).length, 2, many);
+});
 console.log(n + ' groups passed');

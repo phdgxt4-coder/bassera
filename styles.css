@@ -136,8 +136,9 @@ h1:focus, h1:focus-visible { outline: 6px solid var(--focus); outline-offset: 4p
 .cam h1 { flex: 0 0 auto; }
 .cam .hint, .status, .hint { margin: 0; text-align: center; font-size: clamp(16px, 4.6vw, 24px); line-height: 1.6; }
 .status { min-height: 1.6em; color: #fff; }
-.camwrap { flex: 0 0 30vh; border: 4px solid var(--fg); border-radius: 24px; overflow: hidden; background: #111; position: relative; }
-.camwrap video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.camwrap { flex: 0 0 auto; aspect-ratio: 3 / 4; width: min(100%, 33.75vh); max-height: 45vh; align-self: center; border: 4px solid var(--fg); border-radius: 24px; overflow: hidden; background: #111; position: relative; box-sizing: border-box; }
+/* contain: اللي بتشوفه هو اللي بيتصوّر (cover كان بيقص ويبان مقرّب) */
+.camwrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .result { border: 3px solid #fff; border-radius: 16px; padding: 12px; color: #fff; background: #111; font-size: clamp(18px, 5vw, 28px); line-height: 1.8; white-space: pre-wrap; max-height: 30vh; overflow-y: auto; outline: none; }
 .result[hidden] { display: none; }
 .cam .big { flex: 0 0 auto; min-height: 12vh; }
@@ -168,7 +169,7 @@ h1:focus, h1:focus-visible { outline: 6px solid var(--focus); outline-offset: 4p
 
 /* لما النتيجة تظهر: المعاينة تصغر والنتيجة تاخد مكانها، والعناصر متتضغطش فوق بعض */
 .cam > * { flex-shrink: 0; }
-.cam.has-result .camwrap { flex: 0 0 14vh; }
+.cam.has-result .camwrap { width: min(100%, 10.5vh); max-height: 14vh; }
 .cam.has-result .result { max-height: none; min-height: 26vh; }
 .cam .big { min-height: 10vh; }
 

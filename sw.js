@@ -77,8 +77,9 @@ self.addEventListener('fetch', (event) => {
       const hit = await cache.match(req, { ignoreSearch: true });
       if (hit) return hit;
       try {
-        const res = await fetch(req);
-        if (res && res.ok) event.waitUntil(cache.put(req, res.clone()).then(() => (isLib || isClip ? null : trim(cache))).catch(() => {}));
+        // الصوت المسجّل: مشغّل الصوت بيبعت Range ورد 206 مبيتخزّنش في الكاش. بنجيب الملف كامل من غير Range ونخزّن الـ200
+        const res = await fetch(isClip ? new Request(req.url) : req);
+        if (res && res.ok && res.status === 200) event.waitUntil(cache.put(req, res.clone()).then(() => (isLib || isClip ? null : trim(cache))).catch(() => {}));
         return res;
       } catch (err) {
         if (req.mode === 'navigate') {
