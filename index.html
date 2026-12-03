@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="mobile-web-app-capable" content="yes">
+  <!-- سياسة الأمان (CSP). 'unsafe-eval' موجودة عشان TensorFlow.js (بيبني دوال التعرف على الأشياء وقت التشغيل بـ new Function)
+       وTesseract (OCR) ومحرك الـ WASM بتاعه. من غيرها "إيه قدامي" والقراءة بالكاميرا مبيشتغلوش. مفيش أي سكريبت من برّه الموقع. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>بصيرة</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
@@ -14,26 +18,38 @@
 <body>
   <noscript>بصيرة محتاج JavaScript عشان يشتغل.</noscript>
 
+  <!-- مناطق aria-live: قارئ الشاشة بيقرا الرسائل منها (بنكتب فيها بس لما قارئ الشاشة يكون شغال) -->
+  <div id="live" class="sr-only" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions"></div>
+  <div id="live-a" class="sr-only" role="alert" aria-live="assertive" aria-atomic="false" aria-relevant="additions"></div>
+
   <main id="app">
 
     <!-- شاشة البداية: الشاشة كلها زر، لأن المتصفح مبيسمحش بالنطق قبل أول لمسة -->
     <section class="screen" id="screen-start" hidden>
-      <button type="button" id="start-btn" class="big start" aria-label="تطبيق بصيرة. المس الشاشة في أي مكان للبدء.">
+      <button type="button" id="start-btn" class="big start" aria-label="بصيرة. ابدأ التطبيق.">
         <span class="icon" aria-hidden="true">👁️</span>
         <span class="t">بصيرة</span>
-        <small>المس الشاشة للبدء</small>
+        <small>المس هنا للبدء</small>
         <small id="ver-label" class="ver"></small>
+      </button>
+      <!-- اختيار صريح: بيتوصل له بالتنقل العادي بتاع TalkBack، ومش محتاج أي إيماءة -->
+      <button type="button" id="start-sr" class="big sec">
+        <span class="t">أنا بستخدم قارئ الشاشة (TalkBack)</span>
       </button>
     </section>
 
     <!-- الترحيب (أول مرة) -->
     <section class="screen welcome" id="screen-welcome" hidden>
       <h1 tabindex="-1">أهلا بيك في بصيرة</h1>
-      <div class="welcome-text">
+      <div class="welcome-text only-gesture">
         <p>اسحب يمين أو شمال للتنقل بين الأزرار، وهقولك اسم كل زر.</p>
         <p>اضغط ضغطتين في أي مكان لتشغيل الزر اللي اخترته.</p>
         <p>اسحب لتحت للرجوع، ولفوق عشان أعيد الكلام.</p>
-        <p>زر الطوارئ الأحمر: اضغط عليه مطولاً.</p>
+        <p>زر الطوارئ الأحمر: بيفتح شاشة فيها اتصال بضغطة واحدة.</p>
+      </div>
+      <div class="welcome-text only-sr">
+        <p>قارئ الشاشة شغال: الأزرار عادية. تنقّل بالسحب زي ما بتعمل دايماً، واضغط ضغطتين على الزر عشان تشغله.</p>
+        <p>زر الطوارئ الأحمر بيفتح شاشة فيها اتصال بضغطة واحدة.</p>
       </div>
       <p id="no-ar" class="warn" hidden>الجهاز ده مفيهوش صوت عربي. من إعدادات الموبايل: «تحويل النص إلى كلام» ثم نزّل اللغة العربية.</p>
       <div class="row">
@@ -68,18 +84,101 @@
         <span class="icon" aria-hidden="true">⚙️</span><span class="t">الإعدادات</span>
       </button>
       <button type="button" class="big danger span2" id="btn-emergency" data-hold="emergency"
-              data-say="زر الطوارئ. اضغط عليه مطولاً لتفعيله.">
-        <span class="icon" aria-hidden="true">🚨</span><span class="t">طوارئ</span><small>اضغط مطولاً</small>
+              data-say="زر الطوارئ. بيفتح شاشة فيها اتصال بضغطة واحدة.">
+        <span class="icon" aria-hidden="true">🚨</span><span class="t">طوارئ</span><small>اتصال بضغطة واحدة</small>
       </button>
     </section>
 
-    <!-- شاشة قسم لسه مش جاهز (بتتعبّى من الكود) -->
-    <section class="screen section" id="screen-section" hidden>
-      <h1 id="section-title" tabindex="-1"></h1>
-      <p id="section-desc" class="desc"></p>
-      <button type="button" class="big" data-action="back" data-say="رجوع">
-        <span class="icon" aria-hidden="true">↩️</span><span class="t">رجوع</span>
-      </button>
+    <!-- شاشة الكاميرا: بتخدم اقرأ / عملة / منتج / إيه قدامي -->
+    <section class="screen cam" id="screen-cam" hidden>
+      <h1 id="cam-title" tabindex="-1">اقرأ</h1>
+      <p id="cam-hint" class="hint" tabindex="0"></p>
+      <div class="camwrap" aria-hidden="true"><video id="cam-video" playsinline muted autoplay></video></div>
+      <p id="cam-status" class="status"></p>
+      <div id="cam-result" class="result" tabindex="-1" hidden></div>
+      <button type="button" class="big" id="cam-capture" data-action="cam-capture"><span class="icon" aria-hidden="true">📷</span><span class="t">صوّر</span></button>
+      <button type="button" class="big" id="cam-repeat" data-action="cam-repeat" data-say="اسمع تاني" hidden><span class="t">اسمع تاني</span></button>
+      <button type="button" class="big" id="cam-add" data-action="cam-add" data-say="ضيف للحساب" hidden><span class="t">ضيف للحساب</span></button>
+      <button type="button" class="big" id="cam-total" data-action="cam-total" data-say="قولّي الحساب" hidden><span class="t">قولّي الحساب</span></button>
+      <button type="button" class="big" id="cam-reset" data-action="cam-reset" data-say="صفّر الحساب" hidden><span class="t">صفّر الحساب</span></button>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+    </section>
+
+    <!-- الطوارئ: مفيش إيماءات هنا، كل الأزرار ضخمة وبتشتغل بلمسة واحدة، وأي لمسة في مكان فاضي = الاتصال -->
+    <section class="screen emergency" id="screen-emergency" hidden>
+      <h1 tabindex="-1">طوارئ</h1>
+      <button type="button" class="big danger" id="em-call" data-action="em-call"><span class="icon" aria-hidden="true">📞</span><span class="t"></span><small></small></button>
+      <div id="em-more" class="em-more"></div>
+      <p id="em-status" class="status"></p>
+      <div class="em-row">
+        <button type="button" class="big danger2" id="em-122" data-action="em-122" data-say="اتصل بالنجدة، 122"><span class="t">نجدة 122</span></button>
+        <button type="button" class="big danger2" id="em-123" data-action="em-123" data-say="اتصل بالإسعاف، 123"><span class="t">إسعاف 123</span></button>
+        <button type="button" class="big danger2" id="em-180" data-action="em-180" data-say="اتصل بالمطافي، 180"><span class="t">مطافي 180</span></button>
+      </div>
+      <div class="em-row">
+        <button type="button" class="big" id="em-assist-btn" data-action="em-assist" data-say="مساعد الطوارئ، هيقولك تعمل إيه خطوة خطوة"><span class="t">مساعد الطوارئ</span></button>
+        <button type="button" class="big danger2" data-action="alarm" data-say="إنذار عالي"><span class="t">إنذار عالي</span></button>
+      </div>
+      <div class="em-row">
+        <button type="button" class="big" id="em-sms-btn" data-action="em-sms" data-say="ابعت رسالة بدل المكالمة"><span class="t">ابعت رسالة بدل المكالمة</span></button>
+        <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+      </div>
+    </section>
+
+    <!-- رسالة الطوارئ: خطوة خطوة، وبتنتهي بزر الإرسال في تطبيق الرسايل بتاع الموبايل -->
+    <section class="screen emergency" id="screen-em-sms" hidden>
+      <h1 tabindex="-1">رسالة طوارئ</h1>
+      <p id="sms-step" class="hint big-text"></p>
+      <button type="button" class="big" id="sms-go" data-action="sms-go"><span class="t"></span></button>
+      <button type="button" class="big" id="sms-wa" data-action="em-wa" data-say="ابعت على واتساب بدل الرسالة العادية"><span class="t">ابعت على واتساب</span></button>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+    </section>
+
+    <!-- جهات الطوارئ -->
+    <section class="screen list contacts" id="screen-contacts" hidden>
+      <h1 tabindex="-1">جهات الطوارئ</h1>
+      <p class="hint" id="contacts-hint"></p>
+      <div id="contacts-list" class="clist"></div>
+      <button type="button" class="big" id="btn-pick" data-action="contacts-pick" data-say="اختار من جهات الاتصال" hidden><span class="t">اختار من جهات الاتصال</span></button>
+      <button type="button" class="big" id="btn-loc" data-action="loc-toggle"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-official" data-action="official-toggle"><span class="t"></span></button>
+      <button type="button" class="big" data-action="contacts-save" data-say="احفظ"><span class="t">احفظ</span></button>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+    </section>
+
+
+    <!-- مساعد الطوارئ: بيكلمك خطوة خطوة. أي لمسة في مكان فاضي = الخطوة الأساسية -->
+    <section class="screen emergency" id="screen-assist" hidden>
+      <h1 tabindex="-1">مساعد الطوارئ</h1>
+      <p id="assist-step" class="hint big-text"></p>
+      <button type="button" class="big danger" id="assist-go" data-action="assist-go"><span class="t"></span></button>
+      <div id="assist-alt" class="em-more"></div>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+    </section>
+
+    <!-- إنذار عالي: أي لمسة في الشاشة بتوقفه -->
+    <section class="screen emergency" id="screen-alarm" hidden>
+      <h1 tabindex="-1">إنذار</h1>
+      <p id="alarm-status" class="hint big-text"></p>
+      <button type="button" class="big danger" id="alarm-btn" data-action="alarm-toggle"><span class="t"></span></button>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
+    </section>
+
+    <!-- موافقة تسجيل الصوت -->
+    <section class="screen list" id="screen-rec-consent" hidden>
+      <h1 tabindex="-1">تسجيل آخر دقيقة صوت</h1>
+      <p id="rec-consent-text" class="hint big-text"></p>
+      <button type="button" class="big" data-action="rec-yes" data-say="موافق، شغّل التسجيل"><span class="t">موافق، شغّل التسجيل</span></button>
+      <button type="button" class="big" data-action="rec-no" data-say="لأ، مش عايز"><span class="t">لأ، مش عايز</span></button>
+    </section>
+
+    <!-- التسجيلات المحفوظة -->
+    <section class="screen list" id="screen-recs" hidden>
+      <h1 tabindex="-1">تسجيلات الطوارئ</h1>
+      <p id="recs-hint" class="hint"></p>
+      <div id="recs-list" class="clist"></div>
+      <button type="button" class="big" id="recs-clear" data-action="recs-clear" data-say="امسح كل التسجيلات"><span class="t">امسح كل التسجيلات</span></button>
+      <button type="button" class="big" data-action="back" data-say="رجوع"><span class="t">رجوع</span></button>
     </section>
 
     <!-- الإعدادات -->
@@ -87,7 +186,13 @@
       <h1 tabindex="-1">الإعدادات</h1>
       <button type="button" class="big" id="btn-rate" data-action="rate"><span class="t"></span></button>
       <button type="button" class="big" id="btn-vibrate" data-action="vibrate"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-a11y" data-action="a11y"><span class="t"></span></button>
       <button type="button" class="big" id="btn-touch" data-action="touch"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-offline" data-action="offline-pack"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-sirenvoice" data-action="siren-voice"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-rec" data-action="rec-toggle"><span class="t"></span></button>
+      <button type="button" class="big" data-action="recs" data-say="تسجيلات الطوارئ المحفوظة"><span class="t">تسجيلات الطوارئ المحفوظة</span></button>
+      <button type="button" class="big" data-action="contacts" data-say="جهات الطوارئ"><span class="t">جهات الطوارئ</span></button>
       <button type="button" class="big" id="btn-updatemode" data-action="updatemode"><span class="t"></span></button>
       <button type="button" class="big" id="btn-checkupdate" data-action="checkupdate"><span class="t"></span></button>
       <button type="button" class="big" id="btn-replay" data-action="replay" data-say="اسمع شرح الاستخدام"><span class="t">اسمع شرح الاستخدام</span></button>
@@ -97,6 +202,14 @@
   </main>
 
   <script src="version.js"></script>
+  <script src="egy.js"></script>
+  <script src="vision.js"></script>
+  <script src="voice.js"></script>
+  <script src="emergency.js"></script>
+  <script src="rec.js"></script>
+  <script src="siren.js"></script>
+  <script src="assist.js"></script>
+  <script src="offline.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

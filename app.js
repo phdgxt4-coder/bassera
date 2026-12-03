@@ -1,8 +1,11 @@
-/* بصيرة - المرحلة 1: الواجهة الصوتية + الإعدادات + التحديث التلقائي */
+/* بصيرة - الواجهة الصوتية + قارئ الشاشة + الإعدادات + التحديث التلقائي.
+ * الأقسام (كاميرا، أوامر صوتية، طوارئ) في ملفات منفصلة بتسجّل نفسها في window.BaseeraModules. */
 (function () {
   'use strict';
 
   var VERSION = self.BASEERA_VERSION || '0.0.0';
+  // الأرقام بتتنطق كلمات مش أرقام: 1.3.0 = واحد نقطة تلاتة نقطة صفر
+  function verWords(v) { return String(v).split('.').map(function (x) { return window.BaseeraEgy ? window.BaseeraEgy.numberWords(+x) : x; }).join(' نقطة '); }
   var NOTES = self.BASEERA_NOTES || '';
 
   var $ = function (s) { return document.querySelector(s); };
@@ -21,11 +24,63 @@
     }
   };
 
-  var DEFAULTS = { rate: 1.0, vibrate: true, touchMode: true, updateMode: 'auto', welcomed: false };
+  var DEFAULTS = {
+    rate: 1.0, vibrate: true, touchMode: true, updateMode: 'auto', welcomed: false,
+    a11yMode: 'auto',        // auto | sr | gesture
+    contacts: [],            // جهات الطوارئ: [{name, number}]
+    maxContacts: 3,          // أقصى عدد جهات (قابل للتغيير)
+    officialNumbers: true,   // 122 / 123 / 180
+    shareLocation: false,    // مشاركة الموقع في رسالة الطوارئ: بتتفتح من شاشة جهات الطوارئ بعد شرح وإذن
+    sirenVoice: false,       // إيقاف الصفارة بالصوت (بيبعت الصوت لجوجل): مقفول افتراضيًا
+    recConsent: false,       // موافقة تسجيل آخر دقيقة صوت (اختياري)
+    warnedSiren: false,      // اتقاله إن الصفارة مبترفعش صوت الموبايل
+    warnedMic: false         // اتقاله إن الميكروفون بيقف لما التطبيق مش قدامه
+  };
   var Settings = {
     get: function (k) { return Store.get('s.' + k, DEFAULTS[k]); },
     set: function (k, v) { Store.set('s.' + k, v); }
   };
+
+
+  /* ---------------- قارئ الشاشة (TalkBack وغيره) ---------------- */
+  // لما قارئ الشاشة شغال: بنقفل طبقة الإيماءات بتاعتنا (لأنه بياخد السحب واللمس)،
+  // وبنستخدم أزرار عادية + مناطق aria-live بدل صوت التطبيق عشان الكلام ميتكررش.
+  var SR = {
+    mode: Settings.get('a11yMode'),
+    detected: Store.get('srDetected', false),
+    get active() { return this.mode === 'sr' || (this.mode === 'auto' && this.detected); },
+    apply: function () {
+      document.body.classList.toggle('sr-mode', this.active);
+      if (this.active && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* تجاهل */ } }
+    },
+    setMode: function (m) {
+      this.mode = m;
+      Settings.set('a11yMode', m);
+      if (m !== 'auto') { this.detected = false; Store.set('srDetected', false); }
+      Store.set('srNoAuto', false);     // اختيار صريح من المستخدم بيلغي أي قرار قديم بإيقاف الاكتشاف
+      this.apply();
+    },
+    setDetected: function () {
+      this.detected = true;
+      Store.set('srDetected', true);
+      this.apply();
+    }
+  };
+
+  // منطقة aria-live بتتعامل مع كل رسالة لوحدها (aria-atomic=false و aria-relevant=additions):
+  // قارئ الشاشة بيقرا الرسالة المضافة بس، مش النص كله من الأول.
+  // replace (يعني interrupt): بنمسح القديم كله قبل ما نضيف الجديدة. وكل رسالة بتتشال بعد ما تتقرا.
+  function announce(text, assertive, replace) {
+    var el = $(assertive ? '#live-a' : '#live');
+    if (!el || !text) return;
+    if (replace) { var other = $(assertive ? '#live' : '#live-a'); if (other) other.textContent = ''; }
+    setTimeout(function () {
+      if (replace) el.textContent = '';
+      var d = document.createElement('div'); d.textContent = text; el.appendChild(d);
+      setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 12000);
+      while (el.childNodes.length > 8) el.removeChild(el.firstChild);
+    }, 60);
+  }
 
   /* ---------------- النطق ---------------- */
   var Speech = (function () {
@@ -39,8 +94,10 @@
     function pickVoice() {
       if (!synth) return;
       var vs = synth.getVoices() || [];
-      voice = vs.filter(function (v) { return /^ar[-_]EG/i.test(v.lang); })[0] ||
-              vs.filter(function (v) { return /^ar/i.test(v.lang); })[0] || null;
+      // الصوت المحلي (على الموبايل) أحسن: بيشتغل من غير نت ومش بيبعت الكلام لحد
+      var ar = vs.filter(function (v) { return /^ar/i.test(v.lang); });
+      var best = function (l) { return l.filter(function (v) { return v.localService; })[0] || l[0] || null; };
+      voice = best(ar.filter(function (v) { return /^ar[-_]EG/i.test(v.lang); })) || best(ar);
     }
     if (synth) {
       pickVoice();
@@ -56,7 +113,8 @@
       var parts = text.split(/(?<=[.!؟?،,\n])\s*/).map(function (s) { return s.trim(); }).filter(Boolean);
       var out = [], cur = '';
       parts.forEach(function (p) {
-        if (cur && (cur + ' ' + p).length > 160) { out.push(cur); cur = p; }
+        var lat = function (x) { return !/[\u0600-\u06FF]/.test(x) && /[A-Za-z]/.test(x); };
+        if (cur && ((cur + ' ' + p).length > 160 || lat(cur) !== lat(p))) { out.push(cur); cur = p; }
         else cur = cur ? cur + ' ' + p : p;
       });
       if (cur) out.push(cur);
@@ -65,8 +123,15 @@
 
     function make(text) {
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = voice ? voice.lang : 'ar-EG';
-      if (voice) u.voice = voice;
+      var latin = !/[\u0600-\u06FF]/.test(text) && /[A-Za-z]/.test(text);
+      if (latin) {
+        u.lang = 'en-US';
+        var ev = (synth.getVoices() || []).filter(function (v) { return /^en/i.test(v.lang); })[0];
+        if (ev) u.voice = ev;
+      } else {
+        u.lang = voice ? voice.lang : 'ar-EG';
+        if (voice) u.voice = voice;
+      }
       u.rate = Settings.get('rate');
       u.pitch = 1;
       keep.push(u); // يمنع Chrome من حذف الجملة قبل ما تخلص
@@ -79,6 +144,8 @@
     // say(text, {interrupt:true}) -> Promise بتخلص لما الجملة تخلص
     function say(text, opts) {
       opts = opts || {};
+      // قارئ الشاشة شغال: الرسائل بتروح aria-live بدل صوت التطبيق (إلا لو طلبنا صوت التطبيق صراحة)
+      if (SR.active && !opts.tts) { announce(text, !!opts.assertive, opts.interrupt !== false); return Promise.resolve(); }
       var interrupt = opts.interrupt !== false;
       if (!synth || !text) return Promise.resolve();
       if (!allowed()) { pending.push(text); return Promise.resolve(); }
@@ -152,15 +219,12 @@
     'اسحب صباعك يمين أو شمال عشان تتنقل بين الأزرار، وأنا هقولك اسم كل زر. ' +
     'لما توصل للزر اللي عايزه، اضغط ضغطتين ورا بعض في أي مكان في الشاشة عشان تشغله. ' +
     'اسحب لتحت عشان ترجع، واسحب لفوق عشان أعيد عليك الكلام. ' +
-    'وزر الطوارئ الأحمر، بتضغط عليه مطولاً. ' +
+    'وزر الطوارئ الأحمر بيفتحلك شاشة الطوارئ، والاتصال بيبدأ بعد عدّ تنازلي قصير تقدر تلغيه. ' +
     'يلا نبدأ.';
 
-  var SECTIONS = {
-    read:     { title: 'اقرأ',          desc: 'قراءة النصوص بالكاميرا. الميزة دي لسه مش جاهزة، وهتتفعل في مرحلة جاية.' },
-    currency: { title: 'عملة',          desc: 'التعرف على قيمة العملة. الميزة دي لسه مش جاهزة، وهتتفعل في مرحلة جاية.' },
-    product:  { title: 'منتج أو دواء',  desc: 'قراءة المنتجات والأدوية. الميزة دي لسه مش جاهزة، وهتتفعل في مرحلة جاية.' },
-    scene:    { title: 'إيه قدامي؟',    desc: 'وصف اللي قدامك. الميزة دي لسه مش جاهزة، وهتتفعل في مرحلة جاية.' }
-  };
+  // أقسام بتتسجّل من الملفات التانية: B.screens[name] = { enter, leave, announce }
+  var Screens = {};
+  var BodyPlain = { emergency: 1, 'em-sms': 1, contacts: 1, assist: 1, alarm: 1, 'rec-consent': 1 }; // شاشات من غير إيماءات خالص
 
   function focusables() {
     return $$('#screen-' + current + ' [data-action], #screen-' + current + ' [data-hold]')
@@ -211,9 +275,9 @@
 
   function run(el) {
     if (el.hasAttribute('data-hold')) {
-      // الطوارئ مبتتفعلش بالضغطتين، بس بالضغط المطوّل (عشان منفعلهاش بالغلط)
-      Haptics.tick();
-      Speech.say('عشان تفعّل الطوارئ، اضغط على الزر الأحمر مطولاً.');
+      // زر الطوارئ بيفتح شاشة الطوارئ بس. الاتصال نفسه محتاج لمسة تانية هناك، فمفيش حاجة بتحصل بالغلط.
+      Haptics.strong();
+      Actions.emergency();
       return;
     }
     Haptics.ok();
@@ -225,8 +289,11 @@
     opts = opts || {};
     var el = $('#screen-' + name);
     if (!el) return;
+    var prev = current;
+    if (prev !== name && Screens[prev] && Screens[prev].leave) { try { Screens[prev].leave(name); } catch (e) { /* تجاهل */ } }
     $$('.screen').forEach(function (s) { s.hidden = (s !== el); });
     current = name;
+    document.body.classList.toggle('plain', !!BodyPlain[name]);
     focusIdx = -1;
     markFocus(null);
 
@@ -234,16 +301,21 @@
       history.pushState({ screen: name, params: opts.params || null }, '');
     }
 
-    if (name === 'section' && opts.params) {
-      $('#section-title').textContent = opts.params.title;
-      $('#section-desc').textContent = opts.params.desc;
-    }
     if (name === 'settings') refreshSettingsLabels();
+    if (Screens[name] && Screens[name].enter) {
+      try { Screens[name].enter(opts.params || {}); } catch (e) {
+        if (window.console) console.error('screen enter failed', name, e);
+        if (name === 'emergency') {   // خطأ في الشاشة مينفعش يسيبك من غير نجدة: زر مباشر لـ 122
+          var ec = $('#em-call'); if (ec) { ec.setAttribute('data-action', 'em-122'); ec.setAttribute('data-say', 'اتصل بالنجدة'); ec.setAttribute('aria-label', 'اتصل بالنجدة، مية واتنين وعشرين'); var tt = ec.querySelector('.t'); if (tt) tt.textContent = 'اتصل بالنجدة 122'; }
+        }
+      }
+    }
 
     var h = el.querySelector('h1');
     if (h) { try { h.focus({ preventScroll: true }); } catch (e) { /* تجاهل */ } }
 
-    announceEnter(name, opts);
+    // قارئ الشاشة بيقرا العنوان (h1) اللي اتعمله focus، فمنكرّرش الكلام
+    if (!SR.active) announceEnter(name, opts);
   }
 
   function announceEnter(name, opts) {
@@ -255,20 +327,24 @@
         : 'الشاشة الرئيسية.', q);
     } else if (name === 'settings') {
       Speech.say('الإعدادات. اسحب يمين عشان تتنقل بين الخيارات.', q);
-    } else if (name === 'section' && opts.params) {
-      Speech.say(opts.params.title + '. ' + opts.params.desc, q);
+    } else if (Screens[name] && Screens[name].announce) {
+      Screens[name].announce(q);
     } else if (name === 'welcome') {
       Speech.say(TUTORIAL, q);
       setTimeout(function () { $('#no-ar').hidden = Speech.hasArabic(); }, 600);
     }
   }
 
+  // أثناء العدّ التنازلي للطوارئ: رجوع/Escape/زر الرجوع مبيلغوش المكالمة. زر الإلغاء الكبير هو الطريق الوحيد
+  function cdLive() { return !!(B && B.emergency && B.emergency.countdownActive && B.emergency.countdownActive()); }
   function goBack() {
+    if (cdLive()) return;
     if (history.state && history.state.screen && history.state.screen !== 'home') history.back();
     else show('home', { push: false });
   }
 
   window.addEventListener('popstate', function (e) {
+    if (cdLive()) { try { history.pushState({ screen: current, params: null }, ''); } catch (x) { /* تجاهل */ } return; }
     var s = e.state && e.state.screen;
     if (!s || s === 'start') s = 'home';
     show(s, { push: false, params: e.state && e.state.params });
@@ -288,29 +364,36 @@
     return best.n;
   }
 
+  var labelHooks = [];
   function refreshSettingsLabels() {
+    labelHooks.forEach(function (f) { try { f(); } catch (e) { /* تجاهل */ } });
     setLabel('#btn-rate', 'سرعة الصوت: ' + rateName());
     setLabel('#btn-vibrate', 'الاهتزاز: ' + (Settings.get('vibrate') ? 'شغال' : 'مقفول'));
     setLabel('#btn-touch', 'وضع اللمس الصوتي: ' + (Settings.get('touchMode') ? 'شغال' : 'مقفول'));
+    setLabel('#btn-a11y', 'طريقة الاستخدام: ' + ({ auto: 'تلقائي', sr: 'قارئ الشاشة', gesture: 'إيماءات وصوت' })[SR.mode]);
     setLabel('#btn-updatemode', Settings.get('updateMode') === 'auto'
       ? 'التحديث: تلقائي' : 'التحديث: اسألني الأول');
     setLabel('#btn-checkupdate', pendingWorker
       ? 'ثبّت التحديث الجديد'
       : 'الإصدار ' + VERSION + '. اضغط للتحقق من تحديث');
+    var cu = $('#btn-checkupdate');
+    if (cu && !pendingWorker) { var sp = 'الإصدار ' + verWords(VERSION) + '. اضغط للتحقق من تحديث'; cu.setAttribute('data-say', sp); cu.setAttribute('aria-label', sp); }
   }
 
   /* ---------------- الأفعال ---------------- */
   var Actions = {
-    read:     function () { show('section', { params: SECTIONS.read }); },
-    currency: function () { show('section', { params: SECTIONS.currency }); },
-    product:  function () { show('section', { params: SECTIONS.product }); },
-    scene:    function () { show('section', { params: SECTIONS.scene }); },
-    mic:      function () { Speech.say('الأوامر الصوتية لسه مش جاهزة. هتتفعل في المرحلة الجاية.'); },
     settings: function () { show('settings'); },
     back:     function () { goBack(); },
 
-    emergency: function () {
-      Speech.say('تجربة: زر الطوارئ اشتغل. إرسال الموقع للأرقام هيتفعل في مرحلة جاية.');
+    emergency: function () { show('emergency'); },
+    a11y: function () {
+      var order = ['auto', 'sr', 'gesture'];
+      var next = order[(order.indexOf(SR.mode) + 1) % order.length];
+      SR.setMode(next);
+      refreshSettingsLabels();
+      Speech.say(next === 'auto' ? 'طريقة الاستخدام تلقائي. هكتشف قارئ الشاشة لوحدي.'
+        : next === 'sr' ? 'وضع قارئ الشاشة اتفتح. الأزرار بقت عادية، اضغط ضغطتين عشان تشغل أي زر.'
+        : 'وضع الإيماءات والصوت اتفتح. اسحب يمين وشمال عشان تتنقل.');
     },
 
     'tutorial-done': function () {
@@ -344,7 +427,7 @@
       refreshSettingsLabels();
       Speech.say(on
         ? 'وضع اللمس الصوتي اتفتح. لمسة واحدة بتقولك اسم الزر، وضغطتين بتشغله.'
-        : 'وضع اللمس الصوتي اتقفل. لمسة واحدة بتشغل الزر. استخدم ده لو بتشغّل قارئ الشاشة TalkBack.');
+        : 'وضع اللمس الصوتي اتقفل. لمسة واحدة بتشغل الزر. لو بتستخدم TalkBack اختار وضع قارئ الشاشة من طريقة الاستخدام.');
     },
     updatemode: function () {
       var next = Settings.get('updateMode') === 'auto' ? 'ask' : 'auto';
@@ -368,6 +451,7 @@
   var holdFired = false;
 
   var app = $('#app');
+  function gesturesOn() { return !SR.active && !document.body.classList.contains('plain'); }
 
   function clearTimers() {
     clearTimeout(longTimer);
@@ -375,7 +459,7 @@
   }
 
   app.addEventListener('pointerdown', function (e) {
-    if (current === 'start') return;
+    if (current === 'start' || !gesturesOn()) { ptr = null; return; }
     var onHold = !!e.target.closest('[data-hold]');
     var onBtn = onHold || !!e.target.closest('[data-action]');
     ptr = { x: e.clientX, y: e.clientY, t: Date.now(), moved: false, long: false, onBtn: onBtn };
@@ -387,6 +471,7 @@
       holdTimer = setTimeout(function () {
         if (ptr && !ptr.moved) {
           holdFired = true;
+          setTimeout(function () { holdFired = false; }, 700);   // مينفعش يبلع اللمسة الجاية على الطوارئ
           Haptics.strong();
           Actions.emergency();
         }
@@ -457,9 +542,13 @@
     if (current === 'start') return;
     if (Date.now() - lastSwipeAt < 350) return;
 
+    var direct = SR.active || document.body.classList.contains('plain') ||
+                 (Date.now() - lastKeyAt < 1500);   // قارئ الشاشة / لوحة مفاتيح / شاشات الطوارئ: ضغطة واحدة تشغّل
+
     var hold = e.target.closest('[data-hold]');
     if (hold) {
       if (holdFired) { holdFired = false; return; }
+      if (direct) { run(hold); return; }
       var li = focusables().indexOf(hold);
       focusIdx = li;
       markFocus(hold);
@@ -471,7 +560,7 @@
     var el = e.target.closest('[data-action]');
     if (!el) return;
 
-    if (!Settings.get('touchMode')) { run(el); return; }
+    if (direct || !Settings.get('touchMode')) { run(el); return; }
 
     var now = Date.now();
     if (touchState.el === el && now - touchState.t < 4000) {
@@ -488,12 +577,104 @@
 
   // لمس الطوارئ بقارئ الشاشة (ضغطة مطولة من TalkBack)
   document.addEventListener('contextmenu', function (e) {
+    if (!e.target.closest('[data-hold]')) return;    // مبنمنعش قايمة النسخ في باقي الصفحة
     e.preventDefault();
-    if (e.target.closest('[data-hold]') && !holdFired) {
+    if (!holdFired) {
       holdFired = true;
+      setTimeout(function () { holdFired = false; }, 700);
       clearTimers();
       Haptics.strong();
       Actions.emergency();
+    }
+  });
+
+  /* ---------------- اكتشاف قارئ الشاشة + لوحة المفاتيح ---------------- */
+  var lastPtrAt = 0;
+  var lastKeyAt = 0;
+  var touchEvidence = 0, touchFirstAt = 0;
+
+  // لو قارئ الشاشة اتكتشف تلقائي وبعدين لمس عادي كتير: ده ممكن يكون تخمين غلط، فبنسأل بصوت وزرارين كبار.
+  // مبنرجعش الوضع لوحدنا، ومبنلغيش اختيار صريح (وضع قارئ الشاشة المختار بإيدك مبيتغيّرش غير من الإعدادات).
+  function askNoReader() {
+    var live = (window.Baseera && Baseera.emergency && Baseera.emergency.countdownActive && Baseera.emergency.countdownActive());
+    if (CRITICAL[current] || live || current === 'start') return;
+    try { if (sessionStorage.getItem('baseera.srAsked')) return; sessionStorage.setItem('baseera.srAsked', '1'); } catch (e) { /* تجاهل */ }
+    var e = document.getElementById('srq');
+    if (!e) {
+      e = document.createElement('div');
+      e.id = 'srq'; e.className = 'cd'; e.setAttribute('role', 'alertdialog'); e.setAttribute('aria-modal', 'true'); e.setAttribute('aria-labelledby', 'srq-text');
+      e.innerHTML = '<p id="srq-text">إنت بتلمس الشاشة لمس عادي، بس أنا فاكر إن قارئ الشاشة شغال. قارئ الشاشة شغال عندك فعلًا؟</p>' +
+        '<button type="button" class="big" data-action="srq-keep" data-say="أيوه، قارئ الشاشة شغال"><span class="t">أيوه، قارئ الشاشة شغال</span></button>' +
+        '<button type="button" class="big danger2" data-action="srq-revert" data-say="لأ، مفيش قارئ شاشة"><span class="t">لأ، مفيش قارئ شاشة، رجّع الوضع العادي</span></button>';
+      document.body.appendChild(e);
+    }
+    e.hidden = false;
+    var app = $('#app'); if (app) app.setAttribute('inert', '');
+    Speech.say('إنت بتلمس الشاشة لمس عادي، بس أنا فاكر إن قارئ الشاشة شغال. قارئ الشاشة شغال عندك فعلًا؟ اختار أيوه أو لأ.', { tts: true, interrupt: true, assertive: true });
+    try { e.querySelector('button').focus({ preventScroll: true }); } catch (x) { /* تجاهل */ }
+  }
+  function closeAsk() { var e = document.getElementById('srq'); if (e) e.hidden = true; var app = $('#app'); if (app) app.removeAttribute('inert'); }
+  Actions['srq-keep'] = function () { closeAsk(); Speech.say('تمام، سيبت وضع قارئ الشاشة زي ما هو.'); };
+  Actions['srq-revert'] = function () {
+    closeAsk();
+    SR.setMode('auto');
+    SR.detected = false; Store.set('srDetected', false);
+    Store.set('srNoAuto', true);                   // مش هنكتشف قارئ الشاشة تاني لحد ما تختار بنفسك من الإعدادات
+    SR.apply();
+    Speech.say('رجّعت الوضع العادي. اسحب يمين أو شمال عشان تتنقل. ولو قارئ الشاشة اتشغل بعدين، اختاره من الإعدادات، طريقة الاستخدام.', { tts: true });
+  };
+
+  ['pointerdown', 'mousedown', 'touchstart', 'pointerup', 'touchend'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      lastPtrAt = Date.now();
+      if (ev === 'pointerdown' && e.isTrusted && SR.mode === 'auto' && SR.detected && current !== 'start') {
+        if (Date.now() - touchFirstAt > 2000) { touchEvidence = 0; touchFirstAt = Date.now(); }
+        touchEvidence++;
+        if (touchEvidence >= 3) { touchEvidence = 0; askNoReader(); }
+      }
+    }, true);
+  });
+
+  // قارئ الشاشة بيبعت "click" من غير ما يسبقه لمس حقيقي ولا زر في الكيبورد
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return;
+    var now = Date.now();
+    if (now - lastPtrAt > 1000 && now - lastKeyAt > 1500 && SR.mode === 'auto' && !SR.detected && !Store.get('srNoAuto', false)) {
+      SR.setDetected();
+      Speech.say('اكتشفت إن قارئ الشاشة شغال، فشغّلت وضع قارئ الشاشة. لو ده غلط، المس الشاشة لمس عادي تلات مرات ورا بعض وأنا هسألك. وتقدر تغيّره من الإعدادات، طريقة الاستخدام.', { tts: true });
+      announce('اكتشفت إن قارئ الشاشة شغال، فشغّلت وضع قارئ الشاشة. تقدر تغيّره من الإعدادات، طريقة الاستخدام.');
+    }
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    lastKeyAt = Date.now();
+    var tag = (e.target && e.target.tagName) || '';
+    var editing = /^(INPUT|TEXTAREA|SELECT)$/.test(tag);
+    if (e.key === 'Escape' || (e.key === 'Backspace' && !editing)) {
+      if (current !== 'home' && current !== 'start') { e.preventDefault(); goBack(); }
+      return;
+    }
+    if (editing || current === 'start') return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      var list = focusables();
+      if (!list.length) return;
+      e.preventDefault();
+      var i = list.indexOf(document.activeElement);
+      i = i < 0 ? (e.key === 'ArrowDown' ? 0 : list.length - 1) : (i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+      list[i].focus();
+    }
+  });
+
+  // أي زر ياخد focus بالكيبورد أو بالـ switch: نسمّي الزر (ولو قارئ الشاشة شغال هو بيقرا لوحده)
+  document.addEventListener('focusin', function (e) {
+    var el = e.target && e.target.closest && e.target.closest('[data-action],[data-hold]');
+    if (!el) return;
+    var i = focusables().indexOf(el);
+    if (i < 0) return;
+    focusIdx = i;
+    if (Date.now() - lastKeyAt < 2000) {
+      markFocus(el);
+      if (!SR.active) Speech.say(labelOf(el));
     }
   });
 
@@ -533,13 +714,14 @@
 
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       // نعيد التحميل بس لو إحنا اللي طلبنا التحديث
-      if (applying) location.reload();
+      if (applying) reloadWhenSafe();
     });
   }
 
   function onUpdateReady(w) {
     pendingWorker = w;
     refreshSettingsLabels();
+    if (emergencyLive()) { if (Settings.get('updateMode') === 'auto') scheduleApply(); return; }   // مبنتكلمش عن تحديث في طوارئ
     if (Settings.get('updateMode') === 'auto') {
       Speech.say('فيه تحديث جديد لبصيرة. هيتثبت لما تخلّص اللي في إيدك.', { interrupt: false });
       scheduleApply();
@@ -548,24 +730,36 @@
     }
   }
 
-  // بنثبّت التحديث في وقت آمن بس: مفيش عملية شغالة ومفيش كلام بيتنطق
+  // طوارئ شغالة: شاشة طوارئ، أو عدّ تنازلي، أو صفارة شغالة. التحديث وإعادة التحميل مبيحصلوش وقتها أبدًا
+  var CRITICAL = { emergency: 1, 'em-sms': 1, assist: 1, alarm: 1, contacts: 1, 'rec-consent': 1 };   // مبنعيدش تحميل الصفحة وقت طوارئ
+  function emergencyLive() {
+    return !!(CRITICAL[current] || (B.emergency && B.emergency.countdownActive && B.emergency.countdownActive()) ||
+      (window.Baseera && Baseera.siren && Baseera.siren.isRunning()));
+  }
   function scheduleApply() {
     clearInterval(idleTimer);
     idleTimer = setInterval(function () {
-      if (!Busy.active && !Speech.speaking() && current !== 'start') {
+      if (!Busy.active && !Speech.speaking() && current !== 'start' && !emergencyLive()) {
         clearInterval(idleTimer);
         applyUpdate();
       }
     }, 4000);
   }
+  // لو الـ service worker اتبدّل وإحنا في طوارئ، بنأجّل إعادة التحميل لحد ما نخرج منها
+  function reloadWhenSafe() {
+    if (!emergencyLive()) { location.reload(); return; }
+    var t = setInterval(function () { if (!emergencyLive()) { clearInterval(t); location.reload(); } }, 4000);
+  }
 
   function applyUpdate() {
     if (!pendingWorker || applying) return;
+    if (emergencyLive()) return;            // مفيش كلام ولا تثبيت وقت الطوارئ
     applying = true;
     Haptics.ok();
     Speech.say('بثبّت التحديث دلوقتي.', { interrupt: false }).then(function () {
+      if (emergencyLive()) { applying = false; scheduleApply(); return; }      // دخلت طوارئ وإحنا بنتكلم
       pendingWorker.postMessage({ type: 'SKIP_WAITING' });
-      setTimeout(function () { if (applying) location.reload(); }, 5000); // احتياطي
+      setTimeout(function () { if (applying) reloadWhenSafe(); }, 5000); // احتياطي
     });
   }
 
@@ -578,7 +772,7 @@
       setTimeout(function () {
         if (pendingWorker) return;
         if (swReg.installing) Speech.say('لقيت تحديث وبنزّله.', { interrupt: false });
-        else Speech.say('إنت على آخر إصدار. الإصدار ' + VERSION + '.', { interrupt: false });
+        else Speech.say('إنت على آخر إصدار. الإصدار ' + verWords(VERSION) + '.', { interrupt: false });
       }, 800);
     }).catch(function () {
       Speech.say('معرفتش أتحقق دلوقتي. جرب تاني.', { interrupt: false });
@@ -600,6 +794,7 @@
     history.replaceState({ screen: 'home' }, '');
     $('#ver-label').textContent = 'الإصدار ' + VERSION;
 
+    SR.apply();
     initUpdates();
 
     var started = !!(navigator.userActivation && navigator.userActivation.hasBeenActive);
@@ -609,7 +804,7 @@
     // لو التطبيق اتحدّث من آخر مرة، نقول الجديد
     var lastV = Store.get('lastVersion', null);
     if (lastV && lastV !== VERSION) {
-      Speech.say('تم تحديث بصيرة للإصدار ' + VERSION + (NOTES ? '. الجديد: ' + NOTES : ''), { interrupt: false });
+      Speech.say('تم تحديث بصيرة للإصدار ' + verWords(VERSION) + (NOTES ? '. الجديد: ' + NOTES : ''), { interrupt: false });
     }
     Store.set('lastVersion', VERSION);
 
@@ -617,7 +812,32 @@
       Haptics.ok();
       enterApp(true);
     });
+    // اختيار صريح لوضع قارئ الشاشة: زر عادي بيتوصل له بالتنقل العادي بتاع TalkBack
+    $('#start-sr').addEventListener('click', function () {
+      SR.setMode('sr');
+      touchEvidence = 0;
+      announce('وضع قارئ الشاشة اتفتح.');
+      enterApp(true);
+    });
   }
+
+  // API للملفات التانية (كاميرا، صوت، طوارئ)
+  var B = {
+    $: $, $$: $$, Store: Store, Settings: Settings, Speech: Speech, Haptics: Haptics, Busy: Busy, SR: SR,
+    announce: announce, show: show, goBack: goBack, Actions: Actions, screens: Screens,
+    labelHooks: labelHooks, setLabel: setLabel,
+    current: function () { return current; }, refreshSettingsLabels: refreshSettingsLabels,
+    focusFirst: function () {
+      var l = focusables();
+      if (!l.length) return;
+      focusIdx = 0;
+      if (!SR.active) markFocus(l[0]);
+    }
+  };
+  window.Baseera = B;
+  (window.BaseeraModules || []).forEach(function (init) {
+    try { init(B); } catch (e) { if (window.console) console.error('baseera module failed', e); }
+  });
 
   boot();
 })();
