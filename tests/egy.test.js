@@ -23,6 +23,12 @@ t('الأوامر الصوتية', () => {
   for (const k in m) assert.equal(E.parseIntent(k), m[k], k);
   assert.equal(E.parseIntent('حاجة غريبة'), null);
 });
+t('أوامر جديدة وتصحيحات', () => {
+  const m = {'ورقة':'read','اقرا الورقة':'read','ورقة':'read','ورقة خمسين جنيه':'currency','ورقة نقدية':'currency','مش خطر':null,'مفيش خطر':null,'لا مش طوارئ':null,'في خطر':'emergency','خطر':'emergency','الحقني':'emergency',
+   'وقف الصفارة':'stopalarm','وقف الإنذار':'stopalarm','اسكت الصفارة':'stopalarm','اقفل الانذار':'stopalarm','شغل الصفارة':'alarm','اسكت':'silence',
+   'ارفع الصوت':'volup','ارفع صوتك':'volup','اوطي الصوت':'voldown','وطي الصوت':'voldown','اتصل':'call','اتصل بجهة الطوارئ':'call','اتصل بالنجدة':'emergency','سرعة الصوت':'settings','وقف':'back'};
+  for (const k in m) assert.equal(E.parseIntent(k), m[k], k);
+});
 t('وصف المشهد', () => {
   const s = E.describeScene([{cls:'person',score:.9,bbox:[10,10,200,300]}], 640, 480, 120);
   assert.ok(s.includes('شخص') && s.includes('شمالك'));

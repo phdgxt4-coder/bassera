@@ -84,7 +84,7 @@
         <span class="icon" aria-hidden="true">⚙️</span><span class="t">الإعدادات</span>
       </button>
       <button type="button" class="big danger span2" id="btn-emergency" data-hold="emergency"
-              data-say="زر الطوارئ. بيفتح شاشة فيها اتصال بضغطة واحدة.">
+              data-say="زر الطوارئ. بيفتح شاشة الطوارئ، والاتصال بيبدأ بعد عدّ تنازلي قصير تقدر تلغيه.">
         <span class="icon" aria-hidden="true">🚨</span><span class="t">طوارئ</span><small>اتصال بضغطة واحدة</small>
       </button>
     </section>
@@ -111,9 +111,9 @@
       <div id="em-more" class="em-more"></div>
       <p id="em-status" class="status"></p>
       <div class="em-row">
-        <button type="button" class="big danger2" id="em-122" data-action="em-122" data-say="اتصل بالنجدة، 122"><span class="t">نجدة 122</span></button>
-        <button type="button" class="big danger2" id="em-123" data-action="em-123" data-say="اتصل بالإسعاف، 123"><span class="t">إسعاف 123</span></button>
-        <button type="button" class="big danger2" id="em-180" data-action="em-180" data-say="اتصل بالمطافي، 180"><span class="t">مطافي 180</span></button>
+        <button type="button" class="big danger2" id="em-122" data-action="em-122" data-say="اتصل بالنجدة"><span class="t">نجدة 122</span></button>
+        <button type="button" class="big danger2" id="em-123" data-action="em-123" data-say="اتصل بالإسعاف"><span class="t">إسعاف 123</span></button>
+        <button type="button" class="big danger2" id="em-180" data-action="em-180" data-say="اتصل بالمطافي"><span class="t">مطافي 180</span></button>
       </div>
       <div class="em-row">
         <button type="button" class="big" id="em-assist-btn" data-action="em-assist" data-say="مساعد الطوارئ، هيقولك تعمل إيه خطوة خطوة"><span class="t">مساعد الطوارئ</span></button>
@@ -185,6 +185,7 @@
     <section class="screen list" id="screen-settings" hidden>
       <h1 tabindex="-1">الإعدادات</h1>
       <button type="button" class="big" id="btn-rate" data-action="rate"><span class="t"></span></button>
+      <button type="button" class="big" id="btn-clips" data-action="clips"><span class="t"></span></button>
       <button type="button" class="big" id="btn-vibrate" data-action="vibrate"><span class="t"></span></button>
       <button type="button" class="big" id="btn-a11y" data-action="a11y"><span class="t"></span></button>
       <button type="button" class="big" id="btn-touch" data-action="touch"><span class="t"></span></button>
@@ -202,6 +203,7 @@
   </main>
 
   <script src="version.js"></script>
+  <script src="clips.js"></script>
   <script src="egy.js"></script>
   <script src="vision.js"></script>
   <script src="voice.js"></script>

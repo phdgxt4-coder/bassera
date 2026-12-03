@@ -25,7 +25,7 @@
   };
 
   var DEFAULTS = {
-    rate: 1.0, vibrate: true, touchMode: true, updateMode: 'auto', welcomed: false,
+    rate: 1.0, volume: 1, clips: true, vibrate: true, touchMode: true, updateMode: 'auto', welcomed: false,
     a11yMode: 'auto',        // auto | sr | gesture
     contacts: [],            // جهات الطوارئ: [{name, number}]
     maxContacts: 3,          // أقصى عدد جهات (قابل للتغيير)
@@ -133,12 +133,77 @@
         if (voice) u.voice = voice;
       }
       u.rate = Settings.get('rate');
+      try { var vv = Settings.get('volume'); u.volume = typeof vv === 'number' ? Math.max(0.1, Math.min(1, vv)) : 1; } catch (e) { /* تجاهل */ }
       u.pitch = 1;
       keep.push(u); // يمنع Chrome من حذف الجملة قبل ما تخلص
       var release = function () { var i = keep.indexOf(u); if (i >= 0) keep.splice(i, 1); };
       u.addEventListener('end', release);
       u.addEventListener('error', release);
       return u;
+    }
+
+    /* ---------- الصوت المسجّل: الجمل الثابتة بتتشغّل من ملفات clips/، والباقي (زي أسماء الجهات) بصوت الموبايل ---------- */
+    var CLIPS = self.BASEERA_CLIPS || {};
+    var curAudio = null, audioBusy = 0, chain = Promise.resolve();
+    function normKey(s) { return String(s).replace(/\s+/g, ' ').trim().replace(/[.؟?:]+$/, '').trim(); }
+    // نفس تقسيم الجمل اللي اتعمل بيه الملفات: عند نقطة أو علامة استفهام، والطويل (أكتر من 150 حرف) عند الفاصلة
+    function plan(text) {
+      var parts = String(text).split(/(?<=[.؟?])\s+/).map(function (p) { return p.trim(); }).filter(Boolean), fin = [];
+      parts.forEach(function (p) {
+        if (p.length > 150) {
+          var cur = '';
+          p.split(/(?<=،)\s+/).forEach(function (c) {
+            c = c.trim();
+            if (cur && (cur + ' ' + c).length > 130) { fin.push(cur); cur = c; } else cur = (cur ? cur + ' ' : '') + c;
+          });
+          if (cur) fin.push(cur);
+        } else fin.push(p);
+      });
+      return fin.map(function (t) { return { text: t, clip: Settings.get('clips') ? (CLIPS[normKey(t)] || null) : null }; });
+    }
+    function stopAudio() {
+      if (curAudio) { try { curAudio.pause(); } catch (e) { /* تجاهل */ } if (curAudio._done) curAudio._done(); curAudio = null; }
+    }
+    function playClip(url) {
+      return new Promise(function (resolve) {
+        var a = new Audio(url), finished = false, started = false, t;
+        var done = function (ok) { if (finished) return; finished = true; clearTimeout(t); if (curAudio === a) curAudio = null; resolve(ok); };
+        a._done = function () { done(true); };
+        a.preload = 'auto';
+        try { var vv2 = Settings.get('volume'); a.volume = typeof vv2 === 'number' ? Math.max(0.1, Math.min(1, vv2)) : 1; } catch (e) { /* تجاهل */ }
+        try { a.playbackRate = Math.max(0.5, Math.min(2, Settings.get('rate') || 1)); } catch (e) { /* تجاهل */ }
+        a.addEventListener('ended', function () { done(true); });
+        a.addEventListener('error', function () { done(false); });
+        a.addEventListener('playing', function () { started = true; });
+        // لو الملف مابدأش في 4 ثواني (مش متحمّل ومفيش نت مثلًا): نكمّل بصوت الموبايل
+        t = setTimeout(function () { if (!started) { try { a.pause(); } catch (e) { /* تجاهل */ } done(false); } }, 4000);
+        curAudio = a;
+        var p = a.play(); if (p && p.catch) p.catch(function () { done(false); });
+      });
+    }
+    function speakSynth(text) {
+      return new Promise(function (resolve) {
+        if (!synth || !text) { resolve(); return; }
+        var cs = chunks(text);
+        cs.forEach(function (c, i) {
+          var u = make(c);
+          if (i === cs.length - 1) { u.addEventListener('end', function () { resolve(); }); u.addEventListener('error', function () { resolve(); }); }
+          synth.speak(u);
+        });
+      });
+    }
+    function runPlan(segs, interrupt, e, resolve) {
+      if (interrupt) { stopAudio(); chain = Promise.resolve(); }
+      audioBusy++;
+      chain = chain.then(function () {
+        return segs.reduce(function (p, s) {
+          return p.then(function () {
+            if (epoch !== e) return;
+            if (!s.clip) return speakSynth(s.text);
+            return playClip(s.clip).then(function (ok) { if (!ok && epoch === e) return speakSynth(s.text); });
+          });
+        }, Promise.resolve());
+      }).then(function () { audioBusy = Math.max(0, audioBusy - 1); resolve(); }, function () { audioBusy = Math.max(0, audioBusy - 1); resolve(); });
     }
 
     // say(text, {interrupt:true}) -> Promise بتخلص لما الجملة تخلص
@@ -153,12 +218,15 @@
         var my = 0;
         if (interrupt) {
           my = ++epoch;
+          stopAudio();
           synth.cancel();
           lastCancel = performance.now();
         }
         var wait = Math.max(0, lastCancel + 70 - performance.now());
         setTimeout(function () {
           if (interrupt && my !== epoch) { resolve(); return; }
+          var segs = plan(text);
+          if (segs.some(function (x) { return x.clip; }) || audioBusy > 0) { runPlan(segs, interrupt, epoch, resolve); return; }
           var cs = chunks(text);
           cs.forEach(function (c, i) {
             var u = make(c);
@@ -182,9 +250,10 @@
     return {
       say: say,
       flushPending: flushPending,
-      speaking: function () { return !!synth && (synth.speaking || synth.pending); },
+      speaking: function () { return audioBusy > 0 || (!!synth && (synth.speaking || synth.pending)); },
+      plan: plan, hasClip: function (t) { return plan(t).some(function (x) { return x.clip; }); },
       hasArabic: function () { return !!voice; },
-      stop: function () { if (synth) synth.cancel(); }
+      stop: function () { epoch++; stopAudio(); if (synth) synth.cancel(); }
     };
   })();
 
@@ -368,6 +437,7 @@
   function refreshSettingsLabels() {
     labelHooks.forEach(function (f) { try { f(); } catch (e) { /* تجاهل */ } });
     setLabel('#btn-rate', 'سرعة الصوت: ' + rateName());
+    setLabel('#btn-clips', 'الصوت المسجّل: ' + (Settings.get('clips') ? 'شغال' : 'مقفول'));
     setLabel('#btn-vibrate', 'الاهتزاز: ' + (Settings.get('vibrate') ? 'شغال' : 'مقفول'));
     setLabel('#btn-touch', 'وضع اللمس الصوتي: ' + (Settings.get('touchMode') ? 'شغال' : 'مقفول'));
     setLabel('#btn-a11y', 'طريقة الاستخدام: ' + ({ auto: 'تلقائي', sr: 'قارئ الشاشة', gesture: 'إيماءات وصوت' })[SR.mode]);
@@ -412,6 +482,12 @@
       Settings.set('rate', next.v);
       refreshSettingsLabels();
       Speech.say('سرعة الصوت ' + next.n + '. دي سرعتي دلوقتي.');
+    },
+    clips: function () {
+      var on = !Settings.get('clips');
+      Settings.set('clips', on);
+      refreshSettingsLabels();
+      Speech.say(on ? 'الصوت المسجّل اتفتح.' : 'الصوت المسجّل اتقفل. هتسمع صوت الموبايل.');
     },
     vibrate: function () {
       var on = !Settings.get('vibrate');

@@ -1,13 +1,15 @@
 /* بصيرة - Service Worker
  * وظيفتين: (1) يخلي التطبيق يشتغل أوفلاين  (2) يستقبل التحديثات الجديدة.
  * التحديث بيتحمّل في الخلفية، ومبيتفعّلش إلا لما التطبيق يطلب (في وقت آمن). */
-importScripts('version.js');
+importScripts('version.js', 'clips.js');
 
 const VERSION = self.BASEERA_VERSION;
 const CACHE = 'baseera-' + VERSION;
 // ملفات lib/ تقيلة (OCR والذكاء الصناعي) ومبتتغيرش: كاش ثابت بيفضل بين الإصدارات عشان منحمّلهاش كل تحديث
 // وكاش lib/ مالوش حد أقصى عن قصد: فيه مجموعة ثابتة من 14 ملف (OCR وموديل التعرف)، لو قصّينا منها التطبيق بيبوظ أوفلاين.
 const LIB_CACHE = 'baseera-lib-v1';
+// الصوت المسجّل (clips/): كاش لوحده من غير حد أقصى (381 ملف ثابت، حوالي 13 ميجا)، بيتملي من الحزمة الأوفلاين أو أول مرة كل جملة تتشغّل
+const CLIP_CACHE = 'baseera-clips-' + (self.BASEERA_CLIPS_REV || '1');
 const CORE = [
   './',
   'index.html',
@@ -22,6 +24,7 @@ const CORE = [
   'siren.js',
   'offline.js',
   'version.js',
+  'clips.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png'
@@ -42,7 +45,7 @@ self.addEventListener('activate', (event) => {
     (async () => {
       const keys = await caches.keys();
       await Promise.all(
-        keys.filter((k) => k.startsWith('baseera-') && k !== CACHE && k !== LIB_CACHE).map((k) => caches.delete(k))
+        keys.filter((k) => k.startsWith('baseera-') && k !== CACHE && k !== LIB_CACHE && k !== CLIP_CACHE).map((k) => caches.delete(k))
       );
       await self.clients.claim();
     })()
@@ -69,12 +72,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const isLib = url.pathname.includes('/lib/');
-      const cache = await caches.open(isLib ? LIB_CACHE : CACHE);
+      const isClip = url.pathname.includes('/clips/');
+      const cache = await caches.open(isLib ? LIB_CACHE : isClip ? CLIP_CACHE : CACHE);
       const hit = await cache.match(req, { ignoreSearch: true });
       if (hit) return hit;
       try {
         const res = await fetch(req);
-        if (res && res.ok) event.waitUntil(cache.put(req, res.clone()).then(() => (isLib ? null : trim(cache))).catch(() => {}));
+        if (res && res.ok) event.waitUntil(cache.put(req, res.clone()).then(() => (isLib || isClip ? null : trim(cache))).catch(() => {}));
         return res;
       } catch (err) {
         if (req.mode === 'navigate') {

@@ -127,7 +127,7 @@
     camError = '';
     var md = navigator.mediaDevices;
     if (!window.isSecureContext || !md || !md.getUserMedia) {
-      camError = 'الكاميرا مش متاحة هنا. لازم تفتح بصيرة من رابط آمن https.';
+      camError = 'الكاميرا مش متاحة هنا. لازم تفتح بصيرة من رابط آمن.';
       return Promise.resolve(false);
     }
     starting = md.getUserMedia({

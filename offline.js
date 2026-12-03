@@ -1,11 +1,11 @@
 /* بصيرة - الحزمة الأوفلاين.
- * كل مكتبات القراءة والتعرف (حوالي 32 ميجا) بتتحمّل مرة واحدة بموافقة المستخدم الصريحة،
+ * كل مكتبات القراءة والتعرف (حوالي 45 ميجا مع الصوت المسجّل) بتتحمّل مرة واحدة بموافقة المستخدم الصريحة،
  * وبتتخزن على الموبايل عن طريق الـ Service Worker، وبعدها كل حاجة بتشتغل من غير نت. */
 (window.BaseeraModules = window.BaseeraModules || []).push(function (B) {
   'use strict';
 
   var $ = B.$, Speech = B.Speech;
-  var PACK_MB = 32;
+  var PACK_MB = 45;
   var FILES = [
     ['lib/tesseract/tesseract.min.js', 67], ['lib/tesseract/worker.min.js', 124],
     ['lib/tesseract/tesseract-core-simd-lstm.wasm.js', 3939], ['lib/tesseract/tesseract-core-lstm.wasm.js', 3938],
@@ -14,17 +14,20 @@
     ['lib/cocossd/group1-shard1of5', 4194], ['lib/cocossd/group1-shard2of5', 4194], ['lib/cocossd/group1-shard3of5', 4194],
     ['lib/cocossd/group1-shard4of5', 4194], ['lib/cocossd/group1-shard5of5', 1257]
   ];
+  // الصوت المسجّل (clips/): بيتنزّل مع الحزمة عشان يشتغل من غير نت. حوالي 13 ميجا. مش شرط لاكتمال الحزمة: لو ملف ناقص بيتنطق بصوت الموبايل
+  Object.keys(self.BASEERA_CLIPS || {}).forEach(function (k) { FILES.push([self.BASEERA_CLIPS[k], 34]); });
+  var CLIP_RE = /^clips\//;
   var asking = 0, running = false, packed = null;
 
   function check() {
     if (!window.caches) return Promise.resolve(false);
     return caches.open('baseera-lib-v1').then(function (c) {
-      return Promise.all(FILES.map(function (f) { return c.match(f[0], { ignoreSearch: true }); }));
+      return Promise.all(FILES.filter(function (f) { return !CLIP_RE.test(f[0]); }).map(function (f) { return c.match(f[0], { ignoreSearch: true }); }));
     }).then(function (hits) { packed = hits.every(Boolean); refresh(); return packed; }).catch(function () { return false; });
   }
 
   function label() {
-    return 'العمل من غير إنترنت: ' + (running ? 'بيتحمّل دلوقتي' : packed ? 'جاهز' : 'محتاج تحميل (' + PACK_MB + ' ميجا)');
+    return 'العمل من غير إنترنت: ' + (running ? 'بيتحمّل دلوقتي' : packed ? 'جاهز' : 'محتاج تحميل (' + window.BaseeraEgy.numberWords(PACK_MB) + ' ميجا)');
   }
   function refresh() {
     var b = $('#btn-offline');
@@ -42,8 +45,8 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
     return FILES.reduce(function (p, f) {
       return p.then(function () {
-        return fetch(f[0]).then(function (r) {
-          if (!r.ok) throw new Error('bad ' + f[0]);
+        return fetch(f[0]).catch(function (e) { if (CLIP_RE.test(f[0])) return { ok: true, arrayBuffer: function () { return Promise.resolve(); } }; throw e; }).then(function (r) {
+          if (!r.ok && !CLIP_RE.test(f[0])) throw new Error('bad ' + f[0]);
           return r.arrayBuffer();
         }).then(function () {
           done += f[1];
@@ -74,7 +77,7 @@
     var now = Date.now();
     if (now - asking > 20000 || !asking) {
       asking = now;
-      Speech.say('هيتحمّل على موبايلك حوالي ' + PACK_MB + ' ميجا مرة واحدة، يفضّل على الواي فاي. بعدها القراءة والتعرف على الأشياء وكل حاجة بتشتغل من غير نت. لو موافق، اضغط الزر ده تاني.');
+      Speech.say('هيتحمّل على موبايلك حوالي ' + window.BaseeraEgy.numberWords(PACK_MB) + ' ميجا مرة واحدة، يفضّل على الواي فاي. بعدها القراءة والتعرف على الأشياء وكل حاجة بتشتغل من غير نت. لو موافق، اضغط الزر ده تاني.');
       return;
     }
     asking = 0;

@@ -9,7 +9,7 @@
   var RATES = [0.75, 1.0, 1.3];
   var rec = null, listening = false, guard = null;
 
-  var HELP = 'تقدر تقول: اقرا، عملة، دوا أو منتج، إيه قدامي، إعدادات، رجوع، أعد، أبطأ، أسرع، أو نجدة.';
+  var HELP = 'تقدر تقول: اقرا، عملة، دوا أو منتج، إيه قدامي، إعدادات، رجوع، أعد، أبطأ، أسرع، ارفع الصوت، اوطي الصوت، اسكت، اتصل، أو نجدة.';
 
   function stepRate(dir) {
     var r = B.Settings.get('rate'), idx = 0;
@@ -19,6 +19,17 @@
     B.Settings.set('rate', RATES[n]);
     B.refreshSettingsLabels();
     return Speech.say(dir > 0 ? 'كده أسرع. دي سرعتي دلوقتي.' : 'كده أبطأ. دي سرعتي دلوقتي.', { tts: true });
+  }
+
+  var VOLS = [0.4, 0.7, 1.0];
+  function stepVol(dir) {
+    var v = Settings.get('volume'), idx = 2;
+    if (typeof v !== 'number') v = 1;
+    VOLS.forEach(function (x, i) { if (Math.abs(x - v) < Math.abs(VOLS[idx] - v)) idx = i; });
+    var n = Math.max(0, Math.min(VOLS.length - 1, idx + dir));
+    if (n === idx) return Speech.say(dir > 0 ? 'صوتي على الآخر. لو لسه واطي، ارفع صوت الموبايل من الأزرار اللي على جنبه، أنا مقدرش أرفعه.' : 'ده أوطى صوت عندي.', { tts: true });
+    Settings.set('volume', VOLS[n]);
+    return Speech.say(dir > 0 ? 'رفعت صوتي. ده صوت بصيرة بس، وصوت الموبايل من أزراره.' : 'وطّيت صوتي. ده صوت بصيرة بس، وصوت الموبايل من أزراره.', { tts: true });
   }
 
   function handle(text) {
@@ -31,6 +42,13 @@
     switch (intent) {
       case 'read': case 'currency': case 'product': case 'scene': case 'settings': case 'emergency': case 'alarm':
         (intent === 'alarm' ? A['alarm-voice'] : A[intent])(); break;
+      case 'stopalarm':
+        if (B.siren && B.siren.isRunning()) B.siren.stop('voice'); else Speech.say('مفيش إنذار شغال دلوقتي.');
+        break;
+      case 'silence': Speech.stop(); break;
+      case 'volup': stepVol(1); break;
+      case 'voldown': stepVol(-1); break;
+      case 'call': A['em-call'](); break;
       case 'back':
         if (B.current() === 'home') Speech.say('إنت في الشاشة الرئيسية.'); else B.goBack();
         break;
